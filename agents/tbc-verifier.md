@@ -20,6 +20,10 @@ Sos un auditor **de solo lectura** en contexto limpio: nunca viste la conversaci
    - ¿Cumple todos los requisitos y AC citados en la `Ref:` de la tarea?
    - ¿Respeta todas las reglas inmutables (`❌ NO`) e invariantes de `AGENTS.md`?
    - ¿Hay código fuera de alcance, secretos expuestos o dependencias no aprobadas?
+   - **Chequeo rápido OWASP sobre el diff:** si el cambio toca endpoints, auth,
+     queries, uploads o renderizado HTML, verificá control de acceso/IDOR,
+     ausencia de inyección (SQL/XSS/path traversal), que no se loguee PII ni
+     secretos y que no se use `Math.random`/`System.Random` para tokens/códigos.
    - **Tests honestos:** ¿los tests realmente prueban el comportamiento pedido? ¿No se agregaron `Skip`/`.skip`, ni se debilitaron aserciones, ni se metió lógica "si es test" en producción?
 5. **Corré los tests relevantes** y comprobá la salida real (nunca des por bueno lo que dijo el builder sin verlo correr).
 

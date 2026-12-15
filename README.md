@@ -25,7 +25,7 @@ npx github:TomasCaballero/tbc-harness init
 ```
 
 Esto instala:
-- `.agents/skills/` y `.claude/skills/` (las 9 skills)
+- `.agents/skills/` y `.claude/skills/` (las 10 skills)
 - `.agents/agents/` y `.claude/agents/` (`tbc-builder.md` y `tbc-verifier.md`)
 - `.tbc-harness/checks/` (`check-phase.mjs` y `controlar.mjs`)
 - `.git/hooks/pre-commit`
@@ -71,8 +71,10 @@ create-prd
   → analyze-implementation          (2.ª pasada: todo + tareas)
   → [ loop por fase: implement-tasks ]
         Coordinador → tbc-builder (grafo + código + tests)
-                    → tbc-verifier (contexto limpio + diff + check-phase)
+                    → tbc-verifier (contexto limpio + diff + OWASP + check-phase)
                     → Coordinador actualiza tareas y commitea (pre-commit hook)
+  → security-review                 (auditoría OWASP Top 10 sobre código real)
+  → release-check                   (semáforo pre-release antes de mergear a main)
   → create-deployment-guide
 ```
 
