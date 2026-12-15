@@ -11,6 +11,7 @@ const CHECK = join(ROOT, 'checks', 'check-phase.mjs');
 const CLI = join(ROOT, 'bin', 'cli.mjs');
 // Armado en partes para que el propio gate no lo marque en este repo.
 const FAKE_TOKEN = 'ghp' + '_' + 'a'.repeat(36);
+const SKIP_ATTR = (reason) => `[Fact(${'Skip'} = "${reason}")]`;
 
 function tempRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), 'tbc-'));
@@ -37,7 +38,7 @@ function check(dir, ...args) {
 
 test('sin --staged detecta Skip en un test nuevo sin agregar', (t) => {
   const { dir } = tempRepo(t);
-  write(dir, 'tests/NuevoTests.cs', '[Fact(Skip = "pendiente")]\npublic void A() {}\n');
+  write(dir, 'tests/NuevoTests.cs', `${SKIP_ATTR('pendiente')}\npublic void A() {}\n`);
   const r = check(dir);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /trampa en test/);
@@ -73,7 +74,7 @@ test('detecta Skip en un test modificado con ñ en la ruta', (t) => {
   write(dir, 'tests/DiseñoTests.cs', 'public class A {}\n');
   git('add', '.');
   git('commit', '-qm', 'test');
-  write(dir, 'tests/DiseñoTests.cs', 'public class A {}\n[Fact(Skip = "x")]\n');
+  write(dir, 'tests/DiseñoTests.cs', `public class A {}\n${SKIP_ATTR('x')}\n`);
   const r = check(dir);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /trampa en test/);
