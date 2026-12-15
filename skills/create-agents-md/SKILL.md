@@ -183,17 +183,31 @@ restricciones)* — solo restricciones verificables que salen del PRD: offline
 (sin CDNs), unidades/escala, prohibición de diálogos nativos, accesibilidad
 con número. Si es preferencia estética sin respaldo del PRD, no va.
 
-**10. Versionado y release** *(condicional: hay más de un artefacto que
-publicar o script de release)* — dónde vive la versión única, el script
-obligatorio de publicación, qué genera y dónde, y cómo se expone la versión.
+**10. Versionado y release** *(siempre si la app tiene UI de gestión interna, o
+si hay más de un artefacto / script de release)* — dónde vive la versión única,
+cómo se actualiza ante cambios de versión (`vX.Y.Z`), el script obligatorio de
+publicación (si existe) y **exposición en UI (convención del flujo)**:
+- Toda app de gestión interna **debe mostrar el número de versión** (`vX.Y.Z`)
+  en la parte inferior de la sidebar (o en el footer si no hay sidebar), para
+  verificar qué versión instalada está corriendo.
+- Si la app es **mixta** (gestión interna + portal web abierto al público), la
+  versión se muestra **solo en la parte interna, nunca en el portal público**
+  (agregar también la prohibición en §6 si hay portal público).
+- Ante cada cambio de versión, el agente debe actualizar la fuente única de
+  versión (o todos los artefactos declarados) para que la UI refleje la versión
+  real.
 
 ## Paso 2 — Validar antes de entregar
 
 Antes de mostrar el borrador, revisá y corregí:
-- ¿Cada regla de §6–§9 cita un RF/RNF o una confirmación del usuario? (única
-  excepción: la regla Ponytail, que es convención del flujo).
+- ¿Cada regla de §6–§9 cita un RF/RNF o una confirmación del usuario? (únicas
+  excepciones: la regla Ponytail y la convención de versión visible en UI, que
+  son convenciones del flujo).
 - ¿Están la línea Ponytail en §2, el Paso Ponytail con su salida de emergencia
   en §3 y la regla Ponytail como primera viñeta de §6?
+- Si la app tiene UI de gestión interna: ¿§10 exige mostrar la versión en la
+  parte inferior de la sidebar (o footer), actualizarla ante cambios de versión
+  y, si es mixta, prohíbe mostrarla en el portal público?
 - ¿Hay alguna regla de estilo genérica u obviedad? Sacala.
 - ¿Cada comando de §5 está verificado en el repo o dictado por el usuario?
 - ¿Las rutas de PRD, plan y tareas son las reales y coinciden con las que usan
@@ -216,7 +230,8 @@ verificados en el repo.
 - Preguntar primero, escribir después. Nunca inventes stack, comandos,
   rutas, puertos ni reglas.
 - El PRD es la fuente canónica: toda prohibición se traza a un RF/RNF o a una
-  confirmación explícita del usuario (salvo la regla Ponytail, que es fija).
+  confirmación explícita del usuario (salvo la regla Ponytail y la convención
+  de versión visible en UI, que son fijas del flujo).
 - Ponytail recorta código, no requisitos: nunca justifica saltear un RF/RNF/AC,
   un test o un patrón decidido en el plan.
 - AGENTS.md no duplica: el *qué* está en el PRD, el *cómo técnico* en el plan,
