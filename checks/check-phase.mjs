@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Gate determinista de fase / pre-commit para tbc-harness.
 // Cero dependencias externas. Node 18+.
-// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--require-tasks]
+// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--require-tasks]
 
 import { execSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 
 const flags = new Set(process.argv.slice(2));
 const onlyStaged = flags.has('--staged');
 const allowMain = flags.has('--allow-main');
 const allowTestEdit = flags.has('--allow-test-edit') || process.env.TBC_ALLOW_TEST_EDIT === '1';
+const allowDeps = flags.has('--allow-deps') || process.env.TBC_ALLOW_DEPS === '1';
 const requireTasks = flags.has('--require-tasks');
 
 function git(cmd) {
@@ -66,6 +67,101 @@ for (const f of files) {
   if (allowedEnv.test(f)) continue;
   if (sensitivePatterns.some((re) => re.test(f))) {
     errors.push(`Archivo sensible detectado: '${f}'. Nunca commitear secretos, claves ni .env reales.`);
+  }
+}
+
+// 4b. Escáner rápido de secretos hardcodeados en líneas agregadas (+)
+const secretPatterns = [
+  { name: 'Clave privada PEM/SSH', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
+  { name: 'API key OpenAI/Anthropic', re: /\bsk-(?:proj-|ant-)[A-Za-z0-9_-]{20,}\b/ },
+  { name: 'Token de GitHub', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
+  { name: 'AWS Access Key ID', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: 'Google API Key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'Contraseña en connection string', re: /(?:Password|Pwd)\s*=\s*([^;\s"'<>{}$*]{6,})/i, skipMarkdown: true },
+];
+const placeholderValue = /^(changeme|example|placeholder|password|secret|tu_clave|your_password|postgres|test123|123456)$/i;
+
+for (const f of files) {
+  const isMd = /\.md$/i.test(f);
+  const diff = onlyStaged
+    ? tryGit(`diff --cached -U0 -- "${f}"`)
+    : tryGit(`diff -U0 ${diffTarget} -- "${f}"`) || tryGit(`diff --cached -U0 -- "${f}"`);
+
+  const addedLines = diff
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+    .map((l) => l.slice(1));
+
+  for (const line of addedLines) {
+    for (const pat of secretPatterns) {
+      if (pat.skipMarkdown && isMd) continue;
+      const m = line.match(pat.re);
+      if (!m) continue;
+      if (m[1] && placeholderValue.test(m[1])) continue;
+      errors.push(`Posible secreto hardcodeado (${pat.name}) en '${f}'. Movelo a variables de entorno o user-secrets.`);
+      break;
+    }
+  }
+}
+
+// 4c. Bloquear dependencias nuevas sin aprobación (Regla Ponytail)
+function getPkgDeps(jsonText) {
+  try {
+    const obj = JSON.parse(jsonText);
+    const out = new Set();
+    for (const sec of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      if (obj[sec] && typeof obj[sec] === 'object') {
+        for (const k of Object.keys(obj[sec])) out.add(k);
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+const hasHeadForDeps = Boolean(tryGit('rev-parse --verify HEAD'));
+for (const f of files) {
+  const norm = f.replaceAll('\\', '/');
+  const addedDeps = [];
+
+  if (/(^|\/)package\.json$/i.test(norm)) {
+    const oldText = hasHeadForDeps ? tryGit(`show "HEAD:${norm}"`) : '';
+    const newText = onlyStaged ? tryGit(`show ":${norm}"`) : (existsSync(f) ? readFileSync(f, 'utf8') : '');
+    if (oldText && newText) {
+      const oldDeps = getPkgDeps(oldText);
+      const newDeps = getPkgDeps(newText);
+      for (const d of newDeps) if (!oldDeps.has(d)) addedDeps.push(d);
+    }
+  } else if (/\.csproj$/i.test(norm) || /(^|\/)requirements.*\.txt$/i.test(norm)) {
+    const diff = onlyStaged
+      ? tryGit(`diff --cached -U0 -- "${f}"`)
+      : tryGit(`diff -U0 ${diffTarget} -- "${f}"`) || tryGit(`diff --cached -U0 -- "${f}"`);
+    const addedLines = diff
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+      .map((l) => l.slice(1).trim());
+
+    for (const line of addedLines) {
+      if (/\.csproj$/i.test(norm)) {
+        const m = line.match(/<PackageReference\s+[^>]*Include="([^"]+)"/i);
+        if (m) addedDeps.push(m[1]);
+      } else if (line && !line.startsWith('#') && !line.startsWith('-')) {
+        addedDeps.push(line.split(/[=<>!~\s]/)[0]);
+      }
+    }
+  }
+
+  if (addedDeps.length > 0) {
+    const lista = addedDeps.join(', ');
+    if (allowDeps) {
+      warnings.push(`TBC_ALLOW_DEPS=1 activo: se permitieron dependencias nuevas en '${f}' (${lista}).`);
+    } else {
+      errors.push(
+        `Dependencia(s) nueva(s) sin aprobación en '${f}': ${lista}. ` +
+        `Aprobalo como D-xx y corré con TBC_ALLOW_DEPS=1.`
+      );
+    }
   }
 }
 

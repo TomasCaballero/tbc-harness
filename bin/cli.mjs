@@ -37,9 +37,13 @@ Uso:
       Muestra el estado actual del proyecto (PRD, AGENTS, plan, tareas, rama)
       y qué skill corresponde ejecutar a continuación.
 
-  tbc-harness check [--staged] [--allow-main] [--require-tasks]
+  tbc-harness check [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--require-tasks]
       Ejecuta los gates deterministas (check-phase.mjs y, si hay PRD+plan,
       controlar.mjs).
+
+  tbc-harness release-check [--target <dir>]
+      Semáforo pre-release antes de mergear a main: verifica working tree limpio,
+      push al día, 0 tareas pendientes en docs/tareas_v*.md y controlar.mjs.
 `);
 }
 
@@ -214,6 +218,123 @@ function cmdCheck() {
   process.exit(failed ? 1 : 0);
 }
 
+function cmdReleaseCheck() {
+  const target = resolve(getFlagValue('--target', process.cwd()));
+  const errors = [];
+  const warnings = [];
+
+  const runGit = (gitArgs) => {
+    try {
+      return execSync(`git ${gitArgs}`, {
+        cwd: target,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    } catch {
+      return null;
+    }
+  };
+
+  console.log(`\n[tbc-harness] Release check (${target})`);
+
+  // 1. Rama de versión
+  const branch = getBranch(target);
+  if (!branch) {
+    errors.push('No se detectó un repositorio git válido.');
+  } else if (branch === 'main' || branch === 'master') {
+    errors.push(`Estás en '${branch}'. Corré release-check desde la rama de versión (ej. v1.0.0) antes de mergear.`);
+  } else {
+    console.log(`  ✓ Rama de versión: ${branch}`);
+  }
+
+  // 2. Working tree limpio
+  const porcelain = runGit('status --porcelain');
+  if (porcelain === null) {
+    errors.push('No se pudo leer git status.');
+  } else if (porcelain.length > 0) {
+    const count = porcelain.split(/\r?\n/).filter(Boolean).length;
+    errors.push(`Working tree sucio (${count} archivo(s) sin commitear). Commiteá o limpiá antes del release.`);
+  } else {
+    console.log('  ✓ Working tree limpio');
+  }
+
+  // 3. Push sincronizado con remoto
+  const upstream = runGit('rev-parse --abbrev-ref @{u}');
+  if (!upstream) {
+    warnings.push('La rama no tiene upstream configurado (recordá pushear antes de mergear).');
+  } else {
+    const ahead = Number(runGit('rev-list --count @{u}..HEAD') ?? '0');
+    if (ahead > 0) {
+      errors.push(`Hay ${ahead} commit(s) locales sin pushear a '${upstream}'.`);
+    } else {
+      console.log(`  ✓ Rama sincronizada con ${upstream}`);
+    }
+  }
+
+  // 4. Todas las tareas cerradas
+  const docs = listDocs(target);
+  const tareas = docs.filter((f) => /^tareas_v.*\.md$/i.test(f)).sort();
+  if (!tareas.length) {
+    errors.push('No se encontró ningún docs/tareas_v*.md.');
+  } else {
+    const active = tareas.at(-1);
+    const text = readFileSync(join(target, 'docs', active), 'utf8');
+    const done = (text.match(/^- \[x\] /gm) ?? []).length;
+    const inProg = (text.match(/^- \[\/\] /gm) ?? []).length;
+    const pending = (text.match(/^- \[ \] /gm) ?? []).length;
+
+    if (pending > 0 || inProg > 0) {
+      errors.push(`${active} todavía tiene ${inProg} tarea(s) en progreso y ${pending} pendiente(s) (${done} hechas).`);
+    } else if (done === 0) {
+      errors.push(`${active} no tiene tareas marcadas como [x].`);
+    } else {
+      console.log(`  ✓ ${active}: ${done}/${done} tareas cerradas`);
+    }
+  }
+
+  // 5. Control mecánico de documentos (controlar.mjs)
+  const hasPrd = docs.some((f) => /^PRD.*\.md$/i.test(f));
+  const hasPlan = docs.some((f) => /^plan_implementacion_v.*\.md$/i.test(f));
+  if (hasPrd && hasPlan) {
+    const localControl = join(target, '.tbc-harness', 'checks', 'controlar.mjs');
+    const controlScript = existsSync(localControl)
+      ? localControl
+      : join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs');
+    const res = spawnSync(process.execPath, [controlScript], { cwd: target, encoding: 'utf8' });
+    if (res.status !== 0) {
+      errors.push('controlar.mjs devolvió error (revisá coherencia PRD/plan/tareas).');
+    } else {
+      const mHits = (res.stdout.match(/\[M-\d+\]/g) ?? []).length;
+      if (mHits > 0) {
+        warnings.push(`controlar.mjs reportó ${mHits} candidato(s) [M-xx] — verificá que sean falsos positivos descartados.`);
+      } else {
+        console.log('  ✓ controlar.mjs: 0 candidatos');
+      }
+    }
+  }
+
+  // 6. Guía de despliegue (aviso)
+  const deploys = docs.filter((f) => /^guia-despliegue.*\.md$/i.test(f));
+  if (!deploys.length) {
+    warnings.push('No se encontró docs/guia-despliegue*.md (ejecutá `create-deployment-guide` si aplica deploy a servidor).');
+  } else {
+    console.log(`  ✓ Guía de despliegue: ${deploys.at(-1)}`);
+  }
+
+  if (warnings.length > 0) {
+    console.log('\n[tbc-harness] Advertencias:');
+    for (const w of warnings) console.log(`  ⚠ ${w}`);
+  }
+
+  if (errors.length > 0) {
+    console.error('\n[tbc-harness] RELEASE BLOQUEADO — Resolvé antes de mergear a main:');
+    for (const e of errors) console.error(`  ✖ ${e}`);
+    process.exit(1);
+  }
+
+  console.log(`\n[tbc-harness] PASS — ${branch} está listo para merge a main y tag.\n`);
+}
+
 switch (cmd) {
   case 'init':
     cmdInit();
@@ -223,6 +344,9 @@ switch (cmd) {
     break;
   case 'check':
     cmdCheck();
+    break;
+  case 'release-check':
+    cmdReleaseCheck();
     break;
   case '-h':
   case '--help':

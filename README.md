@@ -11,10 +11,10 @@
    - **`tbc-builder`:** consulta `graphify-out/`, edita el código, corre los tests de la tarea y devuelve un resumen compacto.
    - **`tbc-verifier`:** audita el `git diff` en **contexto limpio** (sin ver la conversación del builder), corre el gate determinista y los tests, y emite un veredicto binario (`APROBADO` / `RECHAZADO`).
 2. **Gates deterministas en Node 18+ (`checks/`):**
-   - `check-phase.mjs`: bloquea commits en `main`/`master`, archivos sensibles (`.env`, claves, certificados), trampas en tests (`Skip`, `.skip`, `xfail`, `@Disabled`, `@Ignore`) y **protección *append-only* sobre tests existentes** (permite agregar tests nuevos, pero bloquea modificar o borrar tests ya commiteados salvo aprobación explícita con `TBC_ALLOW_TEST_EDIT=1`).
+   - `check-phase.mjs`: bloquea commits en `main`/`master`, archivos sensibles (`.env`, claves, certificados), **secretos hardcodeados en el diff** (API keys, private keys, contraseñas en connection strings), **dependencias nuevas sin aprobación** en `package.json`/`*.csproj`/`requirements*.txt` (escape: `TBC_ALLOW_DEPS=1`), trampas en tests (`Skip`, `.skip`, `xfail`, `@Disabled`, `@Ignore`) y **protección *append-only* sobre tests existentes** (escape: `TBC_ALLOW_TEST_EDIT=1`).
    - `controlar.mjs`: verificación mecánica de cobertura y trazabilidad entre PRD, DER, plan y tareas.
 3. **Git hook `pre-commit` (`hooks/`):** ejecuta `check-phase.mjs --staged` automáticamente antes de cada commit.
-4. **CLI sin dependencias (`bin/cli.mjs`):** `init`, `status` y `check`.
+4. **CLI sin dependencias (`bin/cli.mjs`):** `init`, `status`, `check` y `release-check`.
 
 ## Instalación en un proyecto
 
@@ -40,6 +40,9 @@ node .tbc-harness/cli.mjs status
 
 # Correr los verificadores deterministas manualmente
 node .tbc-harness/cli.mjs check
+
+# Semáforo pre-release antes de mergear a main
+node .tbc-harness/cli.mjs release-check
 ```
 
 O vía `npx` / instalación global:
