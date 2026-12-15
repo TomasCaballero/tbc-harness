@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+# Hook pre-commit instalado por tbc-harness
+set -e
+
+if [ -f ".tbc-harness/checks/check-phase.mjs" ]; then
+  node .tbc-harness/checks/check-phase.mjs --staged
+fi

@@ -1,0 +1,26 @@
+{
+  "name": "tbc-harness",
+  "version": "0.1.0",
+  "description": "Harness ejecutable para desarrollo guiado por PRD: skills, subagentes (builder/verifier), verificadores deterministas y git hooks.",
+  "type": "module",
+  "bin": {
+    "tbc-harness": "./bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "checks/",
+    "hooks/",
+    "agents/",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TomasCaballero/tbc-harness.git"
+  }
+}

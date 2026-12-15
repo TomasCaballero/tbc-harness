@@ -1,28 +1,49 @@
-# tbc-kit
+# tbc-harness
 
-Kit de skills para desarrollo guiado por PRD, trazabilidad estricta y entrega por fases con agentes de IA (Antigravity, Claude Code, Cursor, etc.).
+**Harness ejecutable** basado en [tbc-kit](https://github.com/TomasCaballero/tbc-kit) para desarrollo guiado por PRD, con **orquestación obligatoria por subagentes** (para no saturar el contexto de la sesión principal), **verificadores deterministas** y **git hooks**.
 
-## Instalación
+> Si solo querés las skills en Markdown sin CLI, hooks ni subagentes, usá `tbc-kit` (`npx skills add TomasCaballero/tbc-kit`).
 
-Desde la raíz del proyecto donde quieras usar el flujo:
+## Qué suma respecto a `tbc-kit`
+
+1. **Protección de contexto mediante subagentes (`agents/`):**
+   - **Agente principal (Coordinador):** solo lee `docs/tareas_vX.Y.Z.md` y los resúmenes finales; no carga el grafo ni recorre el código fuente.
+   - **`tbc-builder`:** consulta `graphify-out/`, edita el código, corre los tests de la tarea y devuelve un resumen compacto.
+   - **`tbc-verifier`:** audita el `git diff` en **contexto limpio** (sin ver la conversación del builder), corre el gate determinista y los tests, y emite un veredicto binario (`APROBADO` / `RECHAZADO`).
+2. **Gates deterministas en Node 18+ (`checks/`):**
+   - `check-phase.mjs`: bloquea commits en `main`/`master`, archivos sensibles (`.env`, claves, certificados) y trampas en tests (`Skip`, `.skip`, `xfail`, `@Disabled`, `@Ignore`).
+   - `controlar.mjs`: verificación mecánica de cobertura y trazabilidad entre PRD, DER, plan y tareas.
+3. **Git hook `pre-commit` (`hooks/`):** ejecuta `check-phase.mjs --staged` automáticamente antes de cada commit.
+4. **CLI sin dependencias (`bin/cli.mjs`):** `init`, `status` y `check`.
+
+## Instalación en un proyecto
+
+Desde la raíz del proyecto destino (requiere Node 18+):
 
 ```bash
-npx skills add TomasCaballero/tbc-kit
+npx github:TomasCaballero/tbc-harness init
 ```
 
-Para instalarlas de forma global en tu máquina (disponibles en todos tus proyectos):
+Esto instala:
+- `.agents/skills/` y `.claude/skills/` (las 9 skills)
+- `.agents/agents/` y `.claude/agents/` (`tbc-builder.md` y `tbc-verifier.md`)
+- `.tbc-harness/checks/` (`check-phase.mjs` y `controlar.mjs`)
+- `.git/hooks/pre-commit`
+
+## Comandos
 
 ```bash
-npx skills add TomasCaballero/tbc-kit -g
+# Ver estado del proyecto y qué skill sigue
+npx github:TomasCaballero/tbc-harness status
+
+# Correr los verificadores deterministas manualmente
+npx github:TomasCaballero/tbc-harness check
+
+# Reinstalar / actualizar sobrescribiendo el hook pre-commit
+npx github:TomasCaballero/tbc-harness init --force-hook
 ```
 
-Para actualizar a la última versión:
-
-```bash
-npx skills update
-```
-
-## Flujo de trabajo (orden de uso)
+## Flujo de trabajo
 
 ```text
 create-prd
@@ -31,26 +52,13 @@ create-prd
   → analyze-implementation          (1.ª pasada: PRD + DER + AGENTS + plan)
   → create-tasks-for-implementation
   → analyze-implementation          (2.ª pasada: todo + tareas)
-  → [ loop por fase: implement-tasks (+ use-graphify + conventional-commit) ]
-  → create-agents-md                (actualización de comandos/rutas reales, opcional)
-  → create-deployment-guide         (instalación inicial / upgrade / post-deploy)
+  → [ loop por fase: implement-tasks ]
+        Coordinador → tbc-builder (grafo + código + tests)
+                    → tbc-verifier (contexto limpio + diff + check-phase)
+                    → Coordinador actualiza tareas y commitea (pre-commit hook)
+  → create-deployment-guide
 ```
 
-### Skills incluidas
+## Licencia
 
-| Skill | Etapa | Qué hace |
-|---|---|---|
-| `create-prd` | Definición | Crea o audita el PRD en loop hasta que quede firme. |
-| `create-agents-md` | Definición / Actualización | Genera o actualiza `AGENTS.md` con stack, comandos, reglas inmutables e invariantes desde el PRD. |
-| `create-implementation-plan` | Planificación | Genera `docs/plan_implementacion_vX.Y.Z.md` con fases, decisiones `D-xx`, tests y matriz de trazabilidad. |
-| `analyze-implementation` | Auditoría (×2) | Cruza en solo lectura PRD, DER, `AGENTS.md`, plan y tareas (incluye script mecánico `scripts/controlar.mjs`). |
-| `create-tasks-for-implementation` | Planificación | Desglosa el plan en `docs/tareas_vX.Y.Z.md` con tareas atómicas y Definition of Done por fase. |
-| `implement-tasks` | Construcción (loop) | Ejecuta `docs/tareas_vX.Y.Z.md` una fase por vez: código, tests, verificación manual, commit y push en `vX.Y.Z`. |
-| `use-graphify` | Transversal | Consulta y actualiza `graphify-out/` para ubicar módulos antes de leer código. |
-| `conventional-commit` | Transversal | Redacta mensajes en formato Conventional Commits a partir de los cambios staged. |
-| `create-deployment-guide` | Despliegue | Genera guías paso a paso de instalación inicial, actualización entre versiones y troubleshooting post-despliegue. |
-
-## Requisitos opcionales
-
-- **Node.js 18+**: para el control mecánico de `analyze-implementation` (`scripts/controlar.mjs`, sin dependencias externas).
-- **`graphifyy`**: solo si el proyecto usa `use-graphify`.
+MIT

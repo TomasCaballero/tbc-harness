@@ -36,7 +36,7 @@ skill dice cómo recorrerlos.
 - Anotá la rama en §1 ("Rama de trabajo").
 - **Nunca** mergear a `main`: eso lo hace el usuario al terminar la versión.
 
-## Paso 2 — Ejecutar la fase
+## Paso 2 — Ejecutar la fase (Protocolo Coordinador → Subagentes)
 
 La fase en curso es la primera con tareas `[ ]` o `[/]`. Recorré sus tareas en
 orden, **sin parar entre tareas**, salvo que:
@@ -47,10 +47,32 @@ orden, **sin parar entre tareas**, salvo que:
   usuario (claves, cadenas) ⇒ preguntar y esperar;
 - aparezca un bloqueo o una contradicción con PRD, plan o AGENTS ⇒ parar y avisar.
 
-Por cada tarea: `[ ]` → `[/]`, leer su `Ref:`, aplicar el Paso Ponytail
-(AGENTS §3.2), implementar, correr su `Verificación`, `[/]` → `[x]` con la línea
-`**Hecho (AAAA-MM-DD):**`, y actualizar el Resumen y §1. No adelantar tareas de
-otra fase.
+### Regla de protección de contexto (subagentes obligatorios)
+
+Si tu entorno soporta subagentes (Claude Code con `.claude/agents/`, Antigravity
+con `invoke_subagent` / `define_subagent`, etc.), el agente principal actúa
+**solo como Coordinador**: **no** lee `graphify-out/`, **no** explora el código
+fuente ni aplica ediciones masivas en su propia ventana de contexto.
+
+Por cada tarea (o bloque atómico de tareas de la misma fase):
+1. Marcar `[ ]` → `[/]` en `docs/tareas_vX.Y.Z.md`.
+2. **Despachar `tbc-builder`** (definición en `agents/tbc-builder.md` / `.claude/agents/tbc-builder.md`)
+   pasándole únicamente: la tarea, su `Ref:`, las reglas relevantes de `AGENTS.md`
+   y los comandos de test. El builder consulta el grafo, edita el código, corre
+   los tests y devuelve un resumen corto.
+3. **Despachar `tbc-verifier`** (definición en `agents/tbc-verifier.md` / `.claude/agents/tbc-verifier.md`)
+   en **contexto limpio** (sin el historial del builder) para auditar el `git diff`,
+   correr `node .tbc-harness/checks/check-phase.mjs` y verificar los tests.
+4. Si `tbc-verifier` devuelve `RECHAZADO`: reenviar sus hallazgos al `tbc-builder`
+   y volver a verificar (máximo **3 intentos**; si sigue fallando, parar y escalar
+   al usuario dejando la tarea en `[/]`).
+5. Si `tbc-verifier` devuelve `APROBADO`: marcar `[/]` → `[x]` con la línea
+   `**Hecho (AAAA-MM-DD):**` usando el resumen recibido, y actualizar el Resumen
+   y §1. No adelantar tareas de otra fase.
+
+*(Si el entorno no dispone de subagentes, ejecutá los mismos pasos en esta sesión
+aplicando el Paso Ponytail de AGENTS §3.2 y corriendo `check-phase.mjs` antes de
+cerrar cada tarea.)*
 
 ## Paso 3 — Verificar la fase
 
