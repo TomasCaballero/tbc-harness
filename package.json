@@ -6,6 +6,9 @@
   "bin": {
     "tbc-harness": "./bin/cli.mjs"
   },
+  "scripts": {
+    "test": "node --test"
+  },
   "files": [
     "bin/",
     "checks/",
@@ -16,7 +19,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=18.17.0"
   },
   "license": "MIT",
   "repository": {

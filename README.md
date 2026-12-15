@@ -18,7 +18,7 @@
 
 ## Instalación en un proyecto
 
-Desde la raíz del proyecto destino (requiere Node 18+):
+Desde la raíz del proyecto destino (requiere Node 18.17+):
 
 ```bash
 npx github:TomasCaballero/tbc-harness init
@@ -29,6 +29,8 @@ Esto instala:
 - `.agents/agents/` y `.claude/agents/` (`tbc-builder.md` y `tbc-verifier.md`)
 - `.tbc-harness/checks/` (`check-phase.mjs` y `controlar.mjs`)
 - `.git/hooks/pre-commit`
+
+Si el proyecto ya tiene una skill o un subagente con el mismo nombre y su contenido cambió, `init` lo conserva y lo lista al final. Para reemplazarlos por la versión del harness: `init --force-skills`.
 
 ## Comandos
 

@@ -4,7 +4,7 @@
 // Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--require-tasks]
 
 import { execSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 
 const flags = new Set(process.argv.slice(2));
 const onlyStaged = flags.has('--staged');
@@ -13,8 +13,13 @@ const allowTestEdit = flags.has('--allow-test-edit') || process.env.TBC_ALLOW_TE
 const allowDeps = flags.has('--allow-deps') || process.env.TBC_ALLOW_DEPS === '1';
 const requireTasks = flags.has('--require-tasks');
 
+// core.quotePath=false: sin esto git escapa los nombres con tildes o ñ y los diffs por ruta salen vacíos.
 function git(cmd) {
-  return execSync(`git ${cmd}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return execSync(`git -c core.quotePath=false ${cmd}`, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  }).trim();
 }
 
 function tryGit(cmd) {
@@ -40,18 +45,43 @@ if (!allowMain && (branch === 'main' || branch === 'master')) {
   errors.push(`Rama protegida: estás en '${branch}'. Trabajá en la rama de versión (ej. v1.0.0).`);
 }
 
-// 3. Lista de archivos tocados
-const diffTarget = onlyStaged ? '--cached' : 'HEAD';
-let filesRaw = onlyStaged
-  ? tryGit('diff --cached --name-only --diff-filter=ACMR')
-  : tryGit('diff --name-only --diff-filter=ACMR');
+// 3. Lista de archivos tocados (sin --staged también los nuevos sin agregar: es lo que deja el builder)
+const splitLines = (text) => text.split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
 
-if (!onlyStaged) {
-  const stagedRaw = tryGit('diff --cached --name-only --diff-filter=ACMR');
-  filesRaw = [filesRaw, stagedRaw].filter(Boolean).join('\n');
+const untracked = new Set(onlyStaged ? [] : splitLines(tryGit('ls-files --others --exclude-standard')));
+const filesRaw = onlyStaged
+  ? tryGit('diff --cached --name-only --diff-filter=ACMR')
+  : [tryGit('diff --name-only --diff-filter=ACMR'), tryGit('diff --cached --name-only --diff-filter=ACMR')].join('\n');
+
+const files = [...new Set([...splitLines(filesRaw), ...untracked])];
+
+function diffOf(f) {
+  return onlyStaged
+    ? tryGit(`diff --cached -U0 -- "${f}"`)
+    : tryGit(`diff -U0 HEAD -- "${f}"`) || tryGit(`diff --cached -U0 -- "${f}"`);
 }
 
-const files = [...new Set(filesRaw.split(/\r?\n/).map((f) => f.trim()).filter(Boolean))];
+// Un archivo sin agregar es todo línea nueva. Se saltean los binarios y los muy grandes.
+const MAX_UNTRACKED_BYTES = 1024 * 1024;
+function untrackedLines(f) {
+  if (!existsSync(f) || statSync(f).size > MAX_UNTRACKED_BYTES) return [];
+  const text = readFileSync(f, 'utf8');
+  return text.includes('\0') ? [] : text.split(/\r?\n/);
+}
+
+const addedCache = new Map();
+function addedLines(f) {
+  if (!addedCache.has(f)) {
+    const lines = untracked.has(f)
+      ? untrackedLines(f)
+      : diffOf(f)
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+          .map((l) => l.slice(1));
+    addedCache.set(f, lines);
+  }
+  return addedCache.get(f);
+}
 
 // 4. Archivos sensibles / secretos
 const allowedEnv = /(^|\/)\.env\.(example|template|sample)$/i;
@@ -83,16 +113,7 @@ const placeholderValue = /^(changeme|example|placeholder|password|secret|tu_clav
 
 for (const f of files) {
   const isMd = /\.md$/i.test(f);
-  const diff = onlyStaged
-    ? tryGit(`diff --cached -U0 -- "${f}"`)
-    : tryGit(`diff -U0 ${diffTarget} -- "${f}"`) || tryGit(`diff --cached -U0 -- "${f}"`);
-
-  const addedLines = diff
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
-    .map((l) => l.slice(1));
-
-  for (const line of addedLines) {
+  for (const line of addedLines(f)) {
     for (const pat of secretPatterns) {
       if (pat.skipMarkdown && isMd) continue;
       const m = line.match(pat.re);
@@ -134,15 +155,7 @@ for (const f of files) {
       for (const d of newDeps) if (!oldDeps.has(d)) addedDeps.push(d);
     }
   } else if (/\.csproj$/i.test(norm) || /(^|\/)requirements.*\.txt$/i.test(norm)) {
-    const diff = onlyStaged
-      ? tryGit(`diff --cached -U0 -- "${f}"`)
-      : tryGit(`diff -U0 ${diffTarget} -- "${f}"`) || tryGit(`diff --cached -U0 -- "${f}"`);
-    const addedLines = diff
-      .split(/\r?\n/)
-      .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
-      .map((l) => l.slice(1).trim());
-
-    for (const line of addedLines) {
+    for (const line of addedLines(f).map((l) => l.trim())) {
       if (/\.csproj$/i.test(norm)) {
         const m = line.match(/<PackageReference\s+[^>]*Include="([^"]+)"/i);
         if (m) addedDeps.push(m[1]);
@@ -181,16 +194,7 @@ const cheatPatterns = [
 
 const testFiles = files.filter(isTestFile);
 for (const tf of testFiles) {
-  const diff = onlyStaged
-    ? tryGit(`diff --cached -U0 -- "${tf}"`)
-    : tryGit(`diff -U0 ${diffTarget} -- "${tf}"`) || tryGit(`diff --cached -U0 -- "${tf}"`);
-
-  const addedLines = diff
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
-    .map((l) => l.slice(1));
-
-  for (const line of addedLines) {
+  for (const line of addedLines(tf)) {
     for (const pat of cheatPatterns) {
       if (pat.re.test(line)) {
         errors.push(`Posible trampa en test (${pat.name}) en '${tf}': ${line.trim()}`);
@@ -227,11 +231,7 @@ if (hasHead) {
     }
 
     if (st.startsWith('M') || st.startsWith('R')) {
-      const diff = onlyStaged
-        ? tryGit(`diff --cached -U0 -- "${filePath}"`)
-        : tryGit(`diff -U0 HEAD -- "${filePath}"`) || tryGit(`diff --cached -U0 -- "${filePath}"`);
-
-      const removedLines = diff
+      const removedLines = diffOf(filePath)
         .split(/\r?\n/)
         .filter((l) => l.startsWith('-') && !l.startsWith('---'))
         .map((l) => l.slice(1))

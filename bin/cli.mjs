@@ -2,8 +2,8 @@
 // CLI de tbc-harness: init | status | check
 // Cero dependencias externas. Node 18+.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, chmodSync, copyFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync, copyFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execSync } from 'node:child_process';
 
@@ -29,9 +29,10 @@ function showHelp() {
   console.log(`tbc-harness — Harness ejecutable para desarrollo guiado por PRD
 
 Uso:
-  tbc-harness init [--agent all|agents|claude] [--force-hook] [--target <dir>]
+  tbc-harness init [--agent all|agents|claude] [--force-hook] [--force-skills] [--target <dir>]
       Instala skills, subagentes (tbc-builder, tbc-verifier), verificadores
       deterministas (.tbc-harness/checks/) y el git hook pre-commit.
+      Las skills y subagentes que el proyecto ya cambió se conservan salvo --force-skills.
 
   tbc-harness status [--target <dir>]
       Muestra el estado actual del proyecto (PRD, AGENTS, plan, tareas, rama)
@@ -47,10 +48,44 @@ Uso:
 `);
 }
 
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => relative(dir, join(e.parentPath ?? e.path, e.name)));
+}
+
+function sameTree(src, dest) {
+  if (statSync(src).isFile()) {
+    return existsSync(dest) && readFileSync(src).equals(readFileSync(dest));
+  }
+  return filesUnder(src).every((rel) => {
+    const d = join(dest, rel);
+    return existsSync(d) && readFileSync(join(src, rel)).equals(readFileSync(d));
+  });
+}
+
+// Copia cada entrada (carpeta de skill o archivo de agente) sin pisar las que el proyecto cambió,
+// salvo con force. Devuelve las rutas conservadas.
+function installTree(srcRoot, destRoot, force) {
+  mkdirSync(destRoot, { recursive: true });
+  const kept = [];
+  for (const name of readdirSync(srcRoot)) {
+    const src = join(srcRoot, name);
+    const dest = join(destRoot, name);
+    if (existsSync(dest) && !sameTree(src, dest) && !force) {
+      kept.push(dest);
+      continue;
+    }
+    cpSync(src, dest, { recursive: true, force: true });
+  }
+  return kept;
+}
+
 function cmdInit() {
   const target = resolve(getFlagValue('--target', process.cwd()));
   const agent = getFlagValue('--agent', 'all');
   const forceHook = hasFlag('--force-hook');
+  const forceSkills = hasFlag('--force-skills');
 
   if (!existsSync(target)) {
     console.error(`[tbc-harness] No existe el directorio destino: ${target}`);
@@ -64,9 +99,9 @@ function cmdInit() {
   if (agent === 'all' || agent === 'agents') skillTargets.push(join(target, '.agents', 'skills'));
   if (agent === 'all' || agent === 'claude') skillTargets.push(join(target, '.claude', 'skills'));
 
+  const kept = [];
   for (const dest of skillTargets) {
-    mkdirSync(dest, { recursive: true });
-    cpSync(join(PKG_ROOT, 'skills'), dest, { recursive: true, force: true });
+    kept.push(...installTree(join(PKG_ROOT, 'skills'), dest, forceSkills));
     installed.push(`skills → ${dest}`);
   }
 
@@ -76,8 +111,7 @@ function cmdInit() {
   if (agent === 'all' || agent === 'claude') agentTargets.push(join(target, '.claude', 'agents'));
 
   for (const dest of agentTargets) {
-    mkdirSync(dest, { recursive: true });
-    cpSync(join(PKG_ROOT, 'agents'), dest, { recursive: true, force: true });
+    kept.push(...installTree(join(PKG_ROOT, 'agents'), dest, forceSkills));
     installed.push(`agents → ${dest}`);
   }
 
@@ -115,6 +149,11 @@ function cmdInit() {
 
   console.log('\n[tbc-harness] Instalación completa:');
   for (const item of installed) console.log(`  ✓ ${item}`);
+  if (kept.length > 0) {
+    console.log('\n[tbc-harness] ⚠ Se conservaron versiones del proyecto distintas a las del harness:');
+    for (const k of kept) console.log(`  · ${k}`);
+    console.log('  Revisalas y, si querés reemplazarlas, corré init con --force-skills.');
+  }
   console.log('\nSiguiente paso: corré `node .tbc-harness/cli.mjs status` (o `npx github:TomasCaballero/tbc-harness status`).');
 }
 
