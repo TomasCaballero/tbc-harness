@@ -7,13 +7,13 @@ Kit de skills para desarrollo guiado por PRD, trazabilidad estricta y entrega po
 Desde la raíz del proyecto donde quieras usar el flujo:
 
 ```bash
-npx skills add <tu-usuario>/tbc-kit
+npx skills add TomasCaballero/tbc-kit
 ```
 
 Para instalarlas de forma global en tu máquina (disponibles en todos tus proyectos):
 
 ```bash
-npx skills add <tu-usuario>/tbc-kit -g
+npx skills add TomasCaballero/tbc-kit -g
 ```
 
 Para actualizar a la última versión:

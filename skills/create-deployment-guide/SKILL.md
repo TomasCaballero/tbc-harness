@@ -16,7 +16,7 @@ Genera un runbook de despliegue **ejecutable paso a paso** (pensado para copiar,
 pegar y verificar sin adivinar nada) adaptado al stack, rutas, servicios y
 restricciones reales del repositorio.
 
-Soporta dos modos:
+Soporta tres modos:
 - **Modo A — Despliegue inicial (desde cero):** para levantar el sistema por
   primera vez en un servidor limpio (`docs/guia-despliegue-v<X.Y.Z>.md` o la
   ruta que pida el usuario).

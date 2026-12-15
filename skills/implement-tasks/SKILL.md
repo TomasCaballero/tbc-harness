@@ -54,8 +54,9 @@ otra fase.
 
 ## Paso 3 — Verificar la fase
 
-1. Correr el **Verde base** completo (§0 del documento) y los `--filter
-   "Fase=N"` de la tarea de tests, más la cobertura si la fase la exige.
+1. Correr el **Verde base** completo (§0 del documento) y los tests de la fase
+   según indique la tarea (ej. `--filter "Fase=N"` o su equivalente en el test
+   runner), más la cobertura si la fase la exige.
 2. Si algo falla ⇒ Paso 5 (reparar). No se pasa al commit en rojo.
 3. Revisar la `✅ Definition of Done` y marcar sus casillas.
 4. Si la fase tiene verificaciones **manuales**, presentarlas así y **esperar**:
@@ -87,14 +88,14 @@ Con todo en verde y lo manual aprobado:
 1. `git status` y agregar **por ruta** los archivos de la fase más el documento
    de tareas. Nunca `user-secrets`, `.env`, claves ni cadenas de conexión.
 2. Un commit por fase con la skill `conventional-commit`, por ejemplo
-   `feat(fase-3): personas, repetidos, fusión y responsables`. En el cuerpo: las
+   `feat(fase-3): alta de usuarios, roles y permisos`. En el cuerpo: las
    tareas cerradas, el conteo de tests y los desvíos anotados en los `Hecho`.
    El hook o la verificación no se saltean (`--no-verify` prohibido).
 3. **Push al cerrar cada fase**, después del commit: `git push -u origin v<X.Y.Z>`.
    El proyecto lo pueden retomar otras personas en otras máquinas: lo que no
    está pusheado no lo ven. Anotá en §1
    "Último push: Fase N". Si el push falla por credenciales, pedile a la persona
-   que corra `! git push -u origin v<X.Y.Z>`.
+   que corra `git push -u origin v<X.Y.Z>`.
 4. Informar: fase cerrada, commit, si hubo push, próxima fase y si arranca con
    un `⚠️ Confirmar`. **Parar** hasta que la persona diga que sigas.
 
@@ -113,13 +114,13 @@ Un test escrito según el plan es la especificación del AC: si falla, el que es
 mal es el código hasta que se demuestre lo contrario.
 
 - ❌ **Prohibido** para que un test pase: cambiar valores esperados o
-  aserciones, borrar o comentar tests, agregar `Skip`, cambiar el `Trait` o el
-  `--filter`, bajar umbrales de cobertura, atrapar la excepción en el test,
-  meter lógica especial "si es test" en el código de producción o tocar el
-  arnés para esconder la falla.
+  aserciones, borrar o comentar tests, saltearlos (`Skip`, `.skip`, `xfail`),
+  cambiar etiquetas o filtros (`Trait`, tags, `--filter`), bajar umbrales de
+  cobertura, atrapar la excepción en el test, meter lógica especial "si es test"
+  en el código de producción o tocar el arnés para esconder la falla.
 - ✅ Permitido: crear los tests que pide la tarea, y cambios mecánicos que no
-  alteran lo que se verifica (un `using`, un renombre que pide la tarea),
-  mencionados en el informe.
+  alteran lo que se verifica (un `import`/`using`, un renombre que pide la
+  tarea), mencionados en el informe.
 - Si un test parece mal (contradice el AC, el plan o otro test), **parar**:
   mostrar el test, la cita del PRD o del plan y por qué no coinciden, y esperar
   la decisión de la persona. Si aprueba el cambio, anotarlo en el `Hecho`.

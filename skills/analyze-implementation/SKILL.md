@@ -146,8 +146,9 @@ Si no hay hallazgos, decilo y mostrá igual la cobertura y lo no revisado.
 
 ## Reglas duras (siempre)
 
-- **Solo lectura:** no edites, crees ni borres archivos del proyecto, ni hagas
-  commits.
+- **Solo lectura durante el análisis (Pasos 0–4):** no edites, crees ni borres
+  archivos del proyecto, ni hagas commits. Solo aplicás cambios en el Paso 5
+  cuando el usuario elige una opción explícitamente.
 - **Sin cita no hay hallazgo:** cada uno lleva `archivo:línea` que abriste.
 - Separá lo **verificado** (cita o comando) de lo **inferido** (decí que lo es).
 - No inventes secciones ni requisitos: si algo falta, informá que falta.
