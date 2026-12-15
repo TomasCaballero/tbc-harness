@@ -1,6 +1,6 @@
 ---
 name: implement-tasks
-description: Implementa el documento de tareas activo (docs/tareas_vX.Y.Z.md) de a una fase por vez: hace todas las tareas de la fase, corre los tests, pide las verificaciones manuales con instrucciones claras, commitea la fase en la rama de la versión y hace push al cerrar cada fase. Se usa cuando el usuario pide implementar, desarrollar, seguir con las tareas o con la próxima fase.
+description: "Implementa el documento de tareas activo (docs/tareas_vX.Y.Z.md) de a una fase por vez: hace todas las tareas de la fase, corre los tests, pide las verificaciones manuales con instrucciones claras, commitea la fase en la rama de la versión y hace push al cerrar cada fase. Se usa cuando el usuario pide implementar, desarrollar, seguir con las tareas o con la próxima fase."
 ---
 
 # Implement Tasks
