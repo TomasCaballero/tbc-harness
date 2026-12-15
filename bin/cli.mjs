@@ -157,6 +157,26 @@ function cmdInit() {
   console.log('\nSiguiente paso: corré `node .tbc-harness/cli.mjs status` (o `npx github:TomasCaballero/tbc-harness status`).');
 }
 
+// Mismo orden que controlar.mjs: por números de versión, para que v1.10.0 vaya después de v1.9.0.
+function porVersion(a, b) {
+  const x = (a.match(/\d+/g) ?? []).map(Number);
+  const y = (b.match(/\d+/g) ?? []).map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  }
+  return a.localeCompare(b);
+}
+
+// El PRD que enlaza el encabezado del plan (igual que controlar.mjs); si no enlaza ninguno, el último por versión.
+function activePrd(target, prds, plan) {
+  if (plan) {
+    const text = readFileSync(join(target, 'docs', plan), 'utf8');
+    const linked = text.match(/\]\(([^)]*PRD[^)]*\.md)\)/)?.[1];
+    if (linked && existsSync(join(target, 'docs', linked))) return linked;
+  }
+  return prds.at(-1);
+}
+
 function listDocs(target) {
   const docsDir = join(target, 'docs');
   if (!existsSync(docsDir)) return [];
@@ -182,10 +202,10 @@ function cmdStatus() {
   const target = resolve(getFlagValue('--target', process.cwd()));
   const docs = listDocs(target);
   const hasAgentsMd = existsSync(join(target, 'AGENTS.md'));
-  const prds = docs.filter((f) => /^PRD.*\.md$/i.test(f)).sort();
-  const plans = docs.filter((f) => /^plan_implementacion_v.*\.md$/i.test(f)).sort();
-  const tareas = docs.filter((f) => /^tareas_v.*\.md$/i.test(f)).sort();
-  const deploys = docs.filter((f) => /^guia-despliegue.*\.md$/i.test(f)).sort();
+  const prds = docs.filter((f) => /^PRD.*\.md$/i.test(f)).sort(porVersion);
+  const plans = docs.filter((f) => /^plan_implementacion_v.*\.md$/i.test(f)).sort(porVersion);
+  const tareas = docs.filter((f) => /^tareas_v.*\.md$/i.test(f)).sort(porVersion);
+  const deploys = docs.filter((f) => /^guia-despliegue.*\.md$/i.test(f)).sort(porVersion);
   const hasGraph = existsSync(join(target, 'graphify-out', 'GRAPH_REPORT.md'));
   const hasChecks = existsSync(join(target, '.tbc-harness', 'checks', 'check-phase.mjs'));
   const branch = getBranch(target);
@@ -194,7 +214,7 @@ function cmdStatus() {
   console.log(`  Rama git:       ${branch ?? '(sin repo git)'}`);
   console.log(`  Harness checks: ${hasChecks ? '✓ instalados' : '✗ no instalados (corré init)'}`);
   console.log(`  Grafo graphify: ${hasGraph ? '✓ graphify-out/GRAPH_REPORT.md' : '— no generado'}`);
-  console.log(`  PRD:            ${prds.length ? prds.at(-1) : '✗ falta'}`);
+  console.log(`  PRD:            ${prds.length ? activePrd(target, prds, plans.at(-1)) : '✗ falta'}`);
   console.log(`  AGENTS.md:      ${hasAgentsMd ? '✓ presente' : '✗ falta'}`);
   console.log(`  Plan:           ${plans.length ? plans.at(-1) : '✗ falta'}`);
   console.log(`  Tareas:         ${tareas.length ? tareas.at(-1) : '✗ falta'}`);
@@ -312,7 +332,7 @@ function cmdReleaseCheck() {
 
   // 4. Todas las tareas cerradas
   const docs = listDocs(target);
-  const tareas = docs.filter((f) => /^tareas_v.*\.md$/i.test(f)).sort();
+  const tareas = docs.filter((f) => /^tareas_v.*\.md$/i.test(f)).sort(porVersion);
   if (!tareas.length) {
     errors.push('No se encontró ningún docs/tareas_v*.md.');
   } else {

@@ -122,3 +122,35 @@ test('init repetido sobre una instalación igual no avisa nada', (t) => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /Se conservaron/);
 });
+
+function status(dir) {
+  return spawnSync(process.execPath, [CLI, 'status', '--target', dir], { encoding: 'utf8' });
+}
+
+test('status muestra el PRD que enlaza el plan aunque haya otro que ordene después', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, 'AGENTS.md', 'x\n');
+  write(dir, 'docs/PRD-001-App.md', 'viejo\n');
+  write(dir, 'docs/PRD-001-App-MVP.md', 'canónico\n');
+  write(dir, 'docs/plan_implementacion_v1.0.0.md', '> - [PRD MVP](PRD-001-App-MVP.md)\n');
+  const r = status(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PRD:\s+PRD-001-App-MVP\.md/);
+});
+
+test('status ordena plan, tareas y PRD por versión y no por texto', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, 'AGENTS.md', 'x\n');
+  write(dir, 'docs/PRD-009.md', 'x\n');
+  write(dir, 'docs/PRD-010.md', 'x\n');
+  write(dir, 'docs/plan_implementacion_v1.9.0.md', 'sin enlaces\n');
+  write(dir, 'docs/plan_implementacion_v1.10.0.md', 'sin enlaces\n');
+  write(dir, 'docs/tareas_v1.9.0.md', '- [x] a\n');
+  write(dir, 'docs/tareas_v1.10.0.md', '- [ ] a\n');
+  const r = status(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /PRD:\s+PRD-010\.md/);
+  assert.match(r.stdout, /Plan:\s+plan_implementacion_v1\.10\.0\.md/);
+  assert.match(r.stdout, /Tareas:\s+tareas_v1\.10\.0\.md/);
+  assert.match(r.stdout, /0 hechas · 0 en progreso · 1 pendientes/);
+});
