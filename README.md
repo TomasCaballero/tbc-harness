@@ -32,15 +32,27 @@ Esto instala:
 
 ## Comandos
 
+Una vez inicializado, podés correrlo **en local y al instante** (sin consultar GitHub):
+
 ```bash
 # Ver estado del proyecto y qué skill sigue
-npx github:TomasCaballero/tbc-harness status
+node .tbc-harness/cli.mjs status
 
 # Correr los verificadores deterministas manualmente
-npx github:TomasCaballero/tbc-harness check
+node .tbc-harness/cli.mjs check
+```
 
-# Reinstalar / actualizar sobrescribiendo el hook pre-commit
+O vía `npx` / instalación global:
+
+```bash
+# Sin instalar nada globalmente
+npx github:TomasCaballero/tbc-harness status
+npx github:TomasCaballero/tbc-harness check
 npx github:TomasCaballero/tbc-harness init --force-hook
+
+# O instalalo una vez en tu máquina para usar `tbc-harness` directo:
+npm install -g github:TomasCaballero/tbc-harness
+tbc-harness status
 ```
 
 ## Flujo de trabajo

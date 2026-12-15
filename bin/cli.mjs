@@ -77,14 +77,16 @@ function cmdInit() {
     installed.push(`agents → ${dest}`);
   }
 
-  // 3. Verificadores deterministas
+  // 3. Verificadores deterministas + CLI local (offline)
   const checksDest = join(target, '.tbc-harness', 'checks');
   mkdirSync(checksDest, { recursive: true });
+  copyFileSync(join(PKG_ROOT, 'bin', 'cli.mjs'), join(target, '.tbc-harness', 'cli.mjs'));
   copyFileSync(join(PKG_ROOT, 'checks', 'check-phase.mjs'), join(checksDest, 'check-phase.mjs'));
   copyFileSync(
     join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs'),
     join(checksDest, 'controlar.mjs')
   );
+  installed.push(`cli    → ${join(target, '.tbc-harness', 'cli.mjs')}`);
   installed.push(`checks → ${checksDest}`);
 
   // 4. Git hook pre-commit
@@ -109,7 +111,7 @@ function cmdInit() {
 
   console.log('\n[tbc-harness] Instalación completa:');
   for (const item of installed) console.log(`  ✓ ${item}`);
-  console.log('\nSiguiente paso: corré `npx tbc-harness status` para ver en qué etapa estás.');
+  console.log('\nSiguiente paso: corré `node .tbc-harness/cli.mjs status` (o `npx github:TomasCaballero/tbc-harness status`).');
 }
 
 function listDocs(target) {
