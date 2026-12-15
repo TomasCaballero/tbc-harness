@@ -1,0 +1,134 @@
+---
+name: implement-tasks
+description: Implementa el documento de tareas activo (docs/tareas_vX.Y.Z.md) de a una fase por vez: hace todas las tareas de la fase, corre los tests, pide las verificaciones manuales con instrucciones claras, commitea la fase en la rama de la versión y hace push al cerrar cada fase. Se usa cuando el usuario pide implementar, desarrollar, seguir con las tareas o con la próxima fase.
+---
+
+# Implement Tasks
+
+Ejecuta el documento de tareas generado con `create-tasks-for-implementation`.
+**Una fase por vez**: todas sus tareas, la verificación de la fase, el commit y
+**parar**. El protocolo §0 del documento de tareas y `AGENTS.md` mandan; esta
+skill dice cómo recorrerlos.
+
+## Paso 0 — Elegir el documento
+
+1. Listá `docs/tareas_v*.md`.
+2. **Iniciado** = tiene alguna tarea `[/]` o `[x]` y todavía alguna `[ ]` o `[/]`.
+   - Uno iniciado ⇒ ese.
+   - Ninguno iniciado ⇒ el de versión más alta (comparando X.Y.Z como números)
+     que tenga tareas pendientes.
+   - Más de uno iniciado ⇒ **parar y preguntar** cuál.
+   - Todos terminados ⇒ avisar que no hay nada pendiente.
+3. Leé del documento: §0 (protocolo), §1 (estado), §2 (cómo retomar), §3 y §4.
+   Si hay una tarea `[/]`, revisá qué quedó hecho antes de seguir.
+
+## Paso 1 — Rama de la versión
+
+- Se trabaja en **una sola rama por versión**: `v<X.Y.Z>` (ej. `v1.0.0`). Todas
+  las fases se commitean ahí, una detrás de otra: cada fase arranca con lo que
+  dejó la anterior. **Nunca** crear una rama por fase ni partir de `main` a mitad
+  de la versión.
+- Si la rama existe, `git switch v<X.Y.Z>`. Si no existe, crearla desde `main`
+  actualizado: `git switch -c v<X.Y.Z> main`.
+- Antes de cambiar de rama, `git status`: si hay cambios que no son de esta
+  versión, **parar y preguntar**. Nada de `stash`, `reset` ni `checkout --` sin
+  permiso.
+- Anotá la rama en §1 ("Rama de trabajo").
+- **Nunca** mergear a `main`: eso lo hace el usuario al terminar la versión.
+
+## Paso 2 — Ejecutar la fase
+
+La fase en curso es la primera con tareas `[ ]` o `[/]`. Recorré sus tareas en
+orden, **sin parar entre tareas**, salvo que:
+
+- tenga `⚠️ Confirmar P-xx` o `D-xx` sin respuesta en §5 o §4.2 ⇒ preguntar y
+  esperar antes de escribir código;
+- pida instalar algo, tocar un doc compartido (diff y aprobación) o datos del
+  usuario (claves, cadenas) ⇒ preguntar y esperar;
+- aparezca un bloqueo o una contradicción con PRD, plan o AGENTS ⇒ parar y avisar.
+
+Por cada tarea: `[ ]` → `[/]`, leer su `Ref:`, aplicar el Paso Ponytail
+(AGENTS §3.2), implementar, correr su `Verificación`, `[/]` → `[x]` con la línea
+`**Hecho (AAAA-MM-DD):**`, y actualizar el Resumen y §1. No adelantar tareas de
+otra fase.
+
+## Paso 3 — Verificar la fase
+
+1. Correr el **Verde base** completo (§0 del documento) y los `--filter
+   "Fase=N"` de la tarea de tests, más la cobertura si la fase la exige.
+2. Si algo falla ⇒ Paso 5 (reparar). No se pasa al commit en rojo.
+3. Revisar la `✅ Definition of Done` y marcar sus casillas.
+4. Si la fase tiene verificaciones **manuales**, presentarlas así y **esperar**:
+
+   ```
+   ## Verificación manual — Fase N
+   Necesito que pruebes esto (los tests automáticos ya pasan: X/X y Y/Y).
+
+   ### 1. <qué se prueba> (AC-xx)
+   Preparación: <comando exacto para levantar lo necesario>
+   Pasos:
+     1. <acción concreta: abrir tal URL, cargar tal dato, tal ancho de pantalla>
+     2. …
+   Tenés que ver: <resultado esperado, observable y binario>
+
+   Respondé por cada punto: "ok", o qué viste distinto (mensaje, captura, paso).
+   ```
+
+   Una sola tanda por fase, con todo lo manual junto. Lo que puedas comprobar
+   vos (un comando, un `curl`, una consulta de solo lectura), comprobalo: no se
+   lo pidas a la persona.
+5. Si responde que algo no anda ⇒ Paso 5 y, al terminar, volver a pedir **solo**
+   los puntos afectados.
+
+## Paso 4 — Commit y push
+
+Con todo en verde y lo manual aprobado:
+
+1. `git status` y agregar **por ruta** los archivos de la fase más el documento
+   de tareas. Nunca `user-secrets`, `.env`, claves ni cadenas de conexión.
+2. Un commit por fase con la skill `conventional-commit`, por ejemplo
+   `feat(fase-3): personas, repetidos, fusión y responsables`. En el cuerpo: las
+   tareas cerradas, el conteo de tests y los desvíos anotados en los `Hecho`.
+   El hook o la verificación no se saltean (`--no-verify` prohibido).
+3. **Push al cerrar cada fase**, después del commit: `git push -u origin v<X.Y.Z>`.
+   El proyecto lo pueden retomar otras personas en otras máquinas: lo que no
+   está pusheado no lo ven. Anotá en §1
+   "Último push: Fase N". Si el push falla por credenciales, pedile a la persona
+   que corra `! git push -u origin v<X.Y.Z>`.
+4. Informar: fase cerrada, commit, si hubo push, próxima fase y si arranca con
+   un `⚠️ Confirmar`. **Parar** hasta que la persona diga que sigas.
+
+## Paso 5 — Reparar
+
+- Se repara el **código de producción**, no el test. Buscá la causa raíz.
+- Error técnico no trivial ⇒ `walkthroughs/troubleshooting_<tema>.md` (síntoma,
+  causa raíz, solución), como pide AGENTS §3.6.
+- Si a los tres intentos sobre la misma falla sigue en rojo, **parar**: explicar
+  qué probaste, qué creés que pasa y qué necesitás. La tarea queda `[/]` y el
+  bloqueo va a §1.
+
+## Tests: no se hace trampa
+
+Un test escrito según el plan es la especificación del AC: si falla, el que está
+mal es el código hasta que se demuestre lo contrario.
+
+- ❌ **Prohibido** para que un test pase: cambiar valores esperados o
+  aserciones, borrar o comentar tests, agregar `Skip`, cambiar el `Trait` o el
+  `--filter`, bajar umbrales de cobertura, atrapar la excepción en el test,
+  meter lógica especial "si es test" en el código de producción o tocar el
+  arnés para esconder la falla.
+- ✅ Permitido: crear los tests que pide la tarea, y cambios mecánicos que no
+  alteran lo que se verifica (un `using`, un renombre que pide la tarea),
+  mencionados en el informe.
+- Si un test parece mal (contradice el AC, el plan o otro test), **parar**:
+  mostrar el test, la cita del PRD o del plan y por qué no coinciden, y esperar
+  la decisión de la persona. Si aprueba el cambio, anotarlo en el `Hecho`.
+- Al informar, nunca decir "pasa" sin la salida del comando que lo muestra.
+
+## Reglas duras
+
+- Una fase por vez; dentro de la fase, todas las tareas seguidas.
+- Nunca commitear en rojo, sin lo manual aprobado, ni en `main`.
+- Nunca mergear, forzar push (`--force`) ni reescribir historia publicada.
+- Las reglas inmutables de AGENTS §6 y del §0 del documento ganan sobre esta
+  skill. Si chocan, parar y avisar.
