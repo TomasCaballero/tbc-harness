@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Gate determinista de fase / pre-commit para tbc-harness.
 // Cero dependencias externas. Node 18+.
-// Uso: node check-phase.mjs [--staged] [--allow-main] [--require-tasks]
+// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--require-tasks]
 
 import { execSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { existsSync, readdirSync } from 'node:fs';
 const flags = new Set(process.argv.slice(2));
 const onlyStaged = flags.has('--staged');
 const allowMain = flags.has('--allow-main');
+const allowTestEdit = flags.has('--allow-test-edit') || process.env.TBC_ALLOW_TEST_EDIT === '1';
 const requireTasks = flags.has('--require-tasks');
 
 function git(cmd) {
@@ -97,6 +98,59 @@ for (const tf of testFiles) {
     for (const pat of cheatPatterns) {
       if (pat.re.test(line)) {
         errors.push(`Posible trampa en test (${pat.name}) en '${tf}': ${line.trim()}`);
+      }
+    }
+  }
+}
+
+// 5b. Protección append-only sobre tests existentes (evita editar/borrar tests sin permiso)
+const hasHead = Boolean(tryGit('rev-parse --verify HEAD'));
+if (hasHead) {
+  const statusLinesRaw = onlyStaged
+    ? tryGit('diff --cached --name-status')
+    : [tryGit('diff --name-status HEAD'), tryGit('diff --cached --name-status')]
+        .filter(Boolean)
+        .join('\n');
+
+  const seenStatus = new Set();
+  for (const rawLine of statusLinesRaw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || seenStatus.has(line)) continue;
+    seenStatus.add(line);
+
+    const parts = line.split('\t');
+    const st = parts[0];
+    const filePath = parts.length >= 3 ? parts[2] : parts[1];
+    if (!filePath || !isTestFile(filePath)) continue;
+
+    if (st === 'D') {
+      const msg = `Test existente eliminado sin autorización: '${filePath}'. Si fue aprobado por el usuario, usá TBC_ALLOW_TEST_EDIT=1.`;
+      if (allowTestEdit) warnings.push(`TBC_ALLOW_TEST_EDIT=1 activo: se permitió eliminar '${filePath}'.`);
+      else errors.push(msg);
+      continue;
+    }
+
+    if (st.startsWith('M') || st.startsWith('R')) {
+      const diff = onlyStaged
+        ? tryGit(`diff --cached -U0 -- "${filePath}"`)
+        : tryGit(`diff -U0 HEAD -- "${filePath}"`) || tryGit(`diff --cached -U0 -- "${filePath}"`);
+
+      const removedLines = diff
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('-') && !l.startsWith('---'))
+        .map((l) => l.slice(1))
+        .filter((l) => l.trim().length > 0);
+
+      if (removedLines.length > 0) {
+        const sample = removedLines[0].trim().slice(0, 80);
+        const msg =
+          `Test existente modificado ('${filePath}', ${removedLines.length} línea(s) alteradas/borradas, ej.: "${sample}"). ` +
+          `Solo se permite agregar tests nuevos; si el cambio fue aprobado por el usuario, usá TBC_ALLOW_TEST_EDIT=1.`;
+        if (allowTestEdit) {
+          warnings.push(`TBC_ALLOW_TEST_EDIT=1 activo: se permitió modificar '${filePath}' (${removedLines.length} línea(s)).`);
+        } else {
+          errors.push(msg);
+        }
       }
     }
   }
