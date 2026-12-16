@@ -556,3 +556,186 @@ test('release-check ejecuta verificación configurada y bloquea si falla un coma
   assert.match(passed.stdout, /\[test\] PASS/);
   assert.match(passed.stdout, /PASS — v1\.0\.0 está listo/);
 });
+
+// --- Fase 2: motor rules.json, preservación/protección, presupuestos maxAssetBytes y worktree CLI ---
+
+test('rules.json bloquea forbiddenPatterns con fixHint, respeta excludeGlob, severity warn y TBC_ALLOW_RULES', (t) => {
+  const { dir } = tempRepo(t);
+  write(
+    dir,
+    '.tbc-harness/rules.json',
+    JSON.stringify({
+      forbiddenPatterns: [
+        {
+          id: 'no-use-effect',
+          glob: 'src/features/**/*.{ts,tsx}',
+          excludeGlob: 'src/features/**/hooks/**',
+          regex: '\\buseEffect\\s*\\(',
+          message: 'No usar useEffect en vistas de producto',
+          fixHint: 'Usá estado derivado o los hooks en src/shared/hooks/',
+        },
+        {
+          id: 'warn-todo',
+          glob: 'src/**',
+          regex: 'FIXME:',
+          severity: 'warn',
+          message: 'Quedó un FIXME abierto',
+        },
+      ],
+    })
+  );
+
+  write(dir, 'src/features/hooks/useSafe.ts', 'useEffect(() => {}, []);\n');
+  write(dir, 'src/features/Panel.tsx', 'useEffect(() => {}, []);\n// FIXME: revisar\n');
+
+  const r = check(dir);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /\[no-use-effect\].*src\/features\/Panel\.tsx/);
+  assert.match(r.stderr, /Sugerencia: Usá estado derivado/);
+  assert.doesNotMatch(r.stderr, /useSafe\.ts/);
+  assert.match(r.stdout, /\[warn-todo\].*Quedó un FIXME abierto/);
+
+  const allowed = check(dir, '--allow-rules');
+  assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+  assert.match(allowed.stdout, /TBC_ALLOW_RULES=1 activo/);
+});
+
+test('rules.json bloquea importBoundaries en JS/TS, Python, C#, Go y Rust, y falla si el JSON es inválido', (t) => {
+  const { dir } = tempRepo(t);
+  write(
+    dir,
+    '.tbc-harness/rules.json',
+    JSON.stringify({
+      importBoundaries: [
+        {
+          id: 'domain-no-infra',
+          fromGlob: 'src/domain/**',
+          excludeGlob: 'src/domain/**/*.test.*',
+          forbidImportRegex: '(?:^|/|\\.|::)infra(?:$|/|\\.|::)',
+          flags: 'i',
+          message: 'domain no puede importar infra',
+          fixHint: 'Definí una interfaz en src/domain/ports/',
+        },
+      ],
+    })
+  );
+
+  write(dir, 'src/domain/order.ts', "import { db } from '../infra/db';\n");
+  write(dir, 'src/domain/order.test.ts', "import { db } from '../infra/db';\n");
+  write(dir, 'src/domain/repo.py', 'from app.infra.sql import connect\n');
+  write(dir, 'src/domain/Order.cs', 'using App.Infra.Data;\n');
+  write(dir, 'src/domain/order.go', 'package domain\nimport "example.com/app/infra/pg"\n');
+  write(dir, 'src/domain/order.rs', 'use crate::infra::pool;\n');
+  write(dir, 'src/domain/clean.ts', "import { Port } from './ports/order';\n");
+
+  const r = check(dir);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /\[domain-no-infra\].*src\/domain\/order\.ts.*infra\/db/);
+  assert.match(r.stderr, /\[domain-no-infra\].*src\/domain\/repo\.py.*app\.infra\.sql/);
+  assert.match(r.stderr, /\[domain-no-infra\].*src\/domain\/Order\.cs.*App\.Infra\.Data/);
+  assert.match(r.stderr, /\[domain-no-infra\].*src\/domain\/order\.go.*infra\/pg/);
+  assert.match(r.stderr, /\[domain-no-infra\].*src\/domain\/order\.rs.*crate::infra::pool/);
+  assert.doesNotMatch(r.stderr, /order\.test\.ts/);
+  assert.doesNotMatch(r.stderr, /clean\.ts/);
+
+  write(dir, '.tbc-harness/rules.json', '{ json roto');
+  const broken = check(dir);
+  assert.equal(broken.status, 1, broken.stdout + broken.stderr);
+  assert.match(broken.stderr, /No se pudo parsear '\.tbc-harness\/rules\.json'/);
+});
+
+test('init --force-skills preserva config.json, rules.json y controlar-ignore.json, y guard los protege', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, '.tbc-harness/config.json', '{"commands":{"test":"echo ok"}}\n');
+  write(dir, '.tbc-harness/rules.json', '{"forbiddenPatterns":[]}\n');
+  write(dir, '.tbc-harness/controlar-ignore.json', '{"ignore":[]}\n');
+
+  const r = init(dir, '--force-skills');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(dir, '.tbc-harness', 'config.json'), 'utf8'), '{"commands":{"test":"echo ok"}}\n');
+  assert.equal(readFileSync(join(dir, '.tbc-harness', 'rules.json'), 'utf8'), '{"forbiddenPatterns":[]}\n');
+  assert.equal(readFileSync(join(dir, '.tbc-harness', 'controlar-ignore.json'), 'utf8'), '{"ignore":[]}\n');
+
+  assert.equal(guard('Edit', { file_path: join(dir, '.tbc-harness', 'rules.json') }).status, 2);
+  assert.equal(guard('Write', { file_path: join(dir, '.tbc-harness', 'config.json'), content: '{}' }).status, 2);
+  assert.equal(guard('Edit', { file_path: join(dir, '.tbc-harness', 'controlar-ignore.json') }).status, 2);
+  assert.equal(bash('node .tbc-harness/checks/check-phase.mjs --allow-rules').status, 2);
+});
+
+test('budgets.maxAssetBytes valida tamaño de artefactos en verify --full y release-check', (t) => {
+  const { dir, git } = tempRepo(t);
+  write(dir, 'docs/tareas_v1.0.0.md', '- [x] **1.1 Tarea**\n');
+  write(dir, 'dist/assets/app.js', 'a'.repeat(500));
+  write(
+    dir,
+    '.tbc-harness/config.json',
+    JSON.stringify({
+      commands: { test: `"${process.execPath}" -e "console.log('ok')"` },
+      budgets: {
+        maxAssetBytes: {
+          'dist/assets/*.js': 200,
+          'dist/assets/*.css': 100,
+        },
+      },
+    })
+  );
+  git('add', '.');
+  git('commit', '-qm', 'assets');
+
+  const vFail = spawnSync(process.execPath, [CLI, 'verify', '--full', '--target', dir], { encoding: 'utf8' });
+  assert.equal(vFail.status, 1, vFail.stdout + vFail.stderr);
+  assert.match(vFail.stderr, /Presupuesto excedido: 'dist\/assets\/app\.js'/);
+  assert.match(vFail.stdout, /patrón 'dist\/assets\/\*\.css' no coincidió/);
+
+  const rFail = spawnSync(process.execPath, [CLI, 'release-check', '--target', dir], { encoding: 'utf8' });
+  assert.equal(rFail.status, 1, rFail.stdout + rFail.stderr);
+  assert.match(rFail.stderr, /Presupuesto excedido: 'dist\/assets\/app\.js'/);
+
+  write(dir, 'dist/assets/app.js', 'a'.repeat(120));
+  write(dir, 'dist/assets/app.css', 'b'.repeat(50));
+  git('add', '.');
+  git('commit', '-qm', 'reduce assets');
+
+  const vOk = spawnSync(process.execPath, [CLI, 'verify', '--full', '--target', dir], { encoding: 'utf8' });
+  assert.equal(vOk.status, 0, vOk.stdout + vOk.stderr);
+  assert.match(vOk.stdout, /\[budget\] dist\/assets\/\*\.js: 1 archivo\(s\) OK/);
+
+  const rOk = spawnSync(process.execPath, [CLI, 'release-check', '--target', dir], { encoding: 'utf8' });
+  assert.equal(rOk.status, 0, rOk.stdout + rOk.stderr);
+  assert.match(rOk.stdout, /PASS — v1\.0\.0 está listo/);
+});
+
+test('tbc-harness worktree add, list y remove aíslan spikes y rechazan ramas protegidas', (t) => {
+  const { dir } = tempRepo(t);
+  const wtExpected = resolve(dir, '..', `${dir.split(/[\\/]/).at(-1)}-wt-spike-cache`);
+  t.after(() => rmSync(wtExpected, { recursive: true, force: true }));
+
+  // Rechaza rama protegida
+  const badBranch = spawnSync(process.execPath, [CLI, 'worktree', 'add', 'x', '--branch', 'main', '--target', dir], { encoding: 'utf8' });
+  assert.equal(badBranch.status, 1);
+  assert.match(badBranch.stderr, /rama protegida 'main'/);
+
+  // Crea worktree hermano
+  const added = spawnSync(process.execPath, [CLI, 'worktree', 'add', 'spike-cache', '--target', dir], { encoding: 'utf8' });
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  assert.match(added.stdout, /wt\/spike-cache/);
+
+  // Lista ambos worktrees
+  const listed = spawnSync(process.execPath, [CLI, 'worktree', 'list', '--target', dir], { encoding: 'utf8' });
+  assert.equal(listed.status, 0, listed.stdout + listed.stderr);
+  assert.match(listed.stdout, /Worktrees \(2\)/);
+  assert.match(listed.stdout, /wt\/spike-cache/);
+
+  // No permite borrar el worktree principal
+  const rmMain = spawnSync(process.execPath, [CLI, 'worktree', 'remove', dir, '--target', dir], { encoding: 'utf8' });
+  assert.equal(rmMain.status, 1);
+  assert.match(rmMain.stderr, /No se puede eliminar el worktree principal/);
+
+  // Elimina el worktree y su rama
+  const removed = spawnSync(process.execPath, [CLI, 'worktree', 'remove', 'spike-cache', '--delete-branch', '--target', dir], {
+    encoding: 'utf8',
+  });
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+  assert.match(removed.stdout, /Worktree eliminado/);
+  assert.match(removed.stdout, /Rama local eliminada: wt\/spike-cache/);
+});

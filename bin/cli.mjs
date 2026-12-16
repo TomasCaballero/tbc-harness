@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// CLI de tbc-harness: init | status | check | run | verify | release-check
+// CLI de tbc-harness: init | status | check | run | verify | release-check | worktree
 // Cero dependencias externas. Node 18+.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync, execSync, execFileSync } from 'node:child_process';
 
@@ -39,7 +39,7 @@ Uso:
       Muestra el estado actual del proyecto (PRD, AGENTS, plan, tareas, rama)
       y qué skill corresponde ejecutar a continuación.
 
-  tbc-harness check [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--require-tasks] [--strict]
+  tbc-harness check [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--allow-rules] [--require-tasks] [--strict]
       Ejecuta los gates deterministas (check-phase.mjs y, si hay PRD+plan,
       controlar.mjs). Con --strict, controlar.mjs falla ante candidatos [M-xx] no ignorados.
 
@@ -49,12 +49,19 @@ Uso:
 
   tbc-harness verify [--fast|--full] [--staged] [--filter <expr>] [--strict] [--target <dir>]
       Ejecuta check-phase.mjs y los comandos configurados en .tbc-harness/config.json
-      (fast: typecheck, lint, test/testFiltered; full: además build, smoke y controlar.mjs).
+      (fast: typecheck, lint, test/testFiltered; full: además build, smoke,
+      budgets.maxAssetBytes y controlar.mjs).
 
   tbc-harness release-check [--strict] [--skip-verify] [--target <dir>]
       Semáforo pre-release antes de mergear a main: verifica rama, working tree limpio,
-      push al día, check-phase.mjs, comandos de verify --full (si existen en config.json),
+      push al día, check-phase.mjs, comandos y presupuestos de verify --full,
       0 tareas pendientes en docs/tareas_v*.md y controlar.mjs.
+
+  tbc-harness worktree <add|list|remove> ...
+      Aísla spikes, prototipos o tareas independientes en un Git worktree hermano:
+        worktree add <nombre> [--branch <rama>] [--base <ref>] [--path <dir>] [--target <dir>]
+        worktree list [--target <dir>]
+        worktree remove <nombre|ruta> [--delete-branch] [--force] [--target <dir>]
 `);
 }
 
@@ -337,6 +344,105 @@ function loadProjectConfig(target) {
   }
 }
 
+function globToRegExp(pattern) {
+  const norm = String(pattern).replaceAll('\\', '/');
+  let re = '^';
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
+    if (ch === '*') {
+      if (norm[i + 1] === '*') {
+        if (norm[i + 2] === '/') {
+          re += '(?:.*/)?';
+          i += 2;
+        } else {
+          re += '.*';
+          i += 1;
+        }
+      } else {
+        re += '[^/]*';
+      }
+    } else if (ch === '?') {
+      re += '[^/]';
+    } else if (ch === '{') {
+      const end = norm.indexOf('}', i + 1);
+      if (end !== -1) {
+        const alts = norm
+          .slice(i + 1, end)
+          .split(',')
+          .map((s) => s.replace(/[.+^$|()[\]\\]/g, '\\$&'));
+        re += `(?:${alts.join('|')})`;
+        i = end;
+      } else {
+        re += '\\{';
+      }
+    } else if (/[.+^$|()[\]\\]/.test(ch)) {
+      re += '\\' + ch;
+    } else {
+      re += ch;
+    }
+  }
+  return new RegExp(re + '$');
+}
+
+const SKIP_WALK_DIRS = new Set(['.git', 'node_modules', '.tbc-harness', '.venv', '__pycache__']);
+
+function walkProjectFiles(root) {
+  const out = [];
+  function visit(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (SKIP_WALK_DIRS.has(entry.name)) continue;
+        visit(join(dir, entry.name));
+      } else if (entry.isFile()) {
+        const full = join(dir, entry.name);
+        out.push({ rel: relative(root, full).replaceAll('\\', '/'), full });
+      }
+    }
+  }
+  visit(root);
+  return out;
+}
+
+function formatBytes(n) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function checkAssetBudgets(target, maxAssetBytes) {
+  const result = { checked: 0, errors: [], warnings: [] };
+  if (!maxAssetBytes || typeof maxAssetBytes !== 'object') return result;
+  const entries = Object.entries(maxAssetBytes).filter(([, limit]) => Number.isFinite(limit) && limit > 0);
+  if (entries.length === 0) return result;
+
+  const allFiles = walkProjectFiles(target);
+  for (const [pattern, limit] of entries) {
+    result.checked++;
+    const re = globToRegExp(pattern);
+    const matched = allFiles.filter((f) => re.test(f.rel));
+    if (matched.length === 0) {
+      result.warnings.push(`Presupuesto maxAssetBytes: patrón '${pattern}' no coincidió con ningún archivo (¿corrió build?).`);
+      continue;
+    }
+    let maxSeen = 0;
+    let violated = false;
+    for (const f of matched) {
+      const size = statSync(f.full).size;
+      if (size > maxSeen) maxSeen = size;
+      if (size > limit) {
+        violated = true;
+        result.errors.push(
+          `Presupuesto excedido: '${f.rel}' pesa ${formatBytes(size)} (límite: ${formatBytes(limit)} para '${pattern}').`
+        );
+      }
+    }
+    if (!violated) {
+      console.log(`  ✓ [budget] ${pattern}: ${matched.length} archivo(s) OK (máx ${formatBytes(maxSeen)} / ${formatBytes(limit)})`);
+    }
+  }
+  return result;
+}
+
 function cmdCheck() {
   const strict = hasFlag('--strict');
   const passArgs = args.slice(1).filter((a) => a !== '--strict');
@@ -470,8 +576,13 @@ async function cmdVerify() {
     console.log('  ℹ Sin comandos configurados en .tbc-harness/config.json (solo se corrió check-phase.mjs).');
   }
 
-  // 3. En --full, correr controlar.mjs si hay PRD + plan
+  // 3. En --full, chequear presupuestos de tamaño (budgets.maxAssetBytes) y controlar.mjs
   if (full) {
+    const budgetRes = checkAssetBudgets(target, loaded.config.budgets?.maxAssetBytes);
+    for (const w of budgetRes.warnings) console.log(`  ⚠ ${w}`);
+    for (const e of budgetRes.errors) console.error(`  ✖ ${e}`);
+    if (budgetRes.errors.length > 0) failed = true;
+
     const docs = listDocs(target);
     const hasPrd = docs.some((f) => /^PRD.*\.md$/i.test(f));
     const hasPlan = docs.some((f) => /^plan_implementacion_v.*\.md$/i.test(f));
@@ -605,6 +716,9 @@ async function cmdReleaseCheck() {
       } else if (cmdFailed) {
         errors.push('Falló uno o más comandos de verificación configurados en .tbc-harness/config.json (ver logs en .tbc-harness/logs/).');
       }
+      const budgetRes = checkAssetBudgets(target, loaded.config.budgets?.maxAssetBytes);
+      warnings.push(...budgetRes.warnings);
+      errors.push(...budgetRes.errors);
     }
   }
 
@@ -657,6 +771,165 @@ async function cmdReleaseCheck() {
   console.log(`\n[tbc-harness] PASS — ${branch} está listo para merge a main y tag.\n`);
 }
 
+function parseWorktrees(cwd) {
+  const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const list = [];
+  let current = null;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) {
+      if (current) list.push(current);
+      current = null;
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      if (current) list.push(current);
+      current = { path: line.slice('worktree '.length), head: '', branch: null, detached: false, bare: false };
+    } else if (current && line.startsWith('HEAD ')) {
+      current.head = line.slice('HEAD '.length);
+    } else if (current && line.startsWith('branch ')) {
+      current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '');
+    } else if (current && line === 'detached') {
+      current.detached = true;
+    } else if (current && line === 'bare') {
+      current.bare = true;
+    }
+  }
+  if (current) list.push(current);
+  return list;
+}
+
+function cmdWorktree() {
+  const sub = args[1];
+  const target = resolve(getFlagValue('--target', process.cwd()));
+
+  let repoRoot;
+  try {
+    repoRoot = resolve(
+      execFileSync('git', ['rev-parse', '--show-toplevel'], {
+        cwd: target,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim()
+    );
+  } catch {
+    console.error('[tbc-harness] No se detectó un repositorio git válido.');
+    process.exit(1);
+  }
+
+  if (sub === 'list') {
+    const list = parseWorktrees(repoRoot);
+    console.log(`\n[tbc-harness] Worktrees (${list.length}):`);
+    list.forEach((wt, idx) => {
+      const tag = idx === 0 ? ' (principal)' : '';
+      const ref = wt.branch ? wt.branch : wt.detached ? `detached@${wt.head.slice(0, 7)}` : wt.bare ? 'bare' : '?';
+      console.log(`  · ${wt.path}  [${ref}]${tag}`);
+    });
+    console.log('');
+    return;
+  }
+
+  if (sub === 'add') {
+    const name = args[2];
+    if (!name || name.startsWith('--') || !/^[A-Za-z0-9._-]+$/.test(name) || name === '.' || name === '..') {
+      console.error('[tbc-harness] Uso: tbc-harness worktree add <nombre> [--branch <rama>] [--base <ref>] [--path <dir>] [--target <dir>]');
+      console.error('  <nombre> solo puede contener letras, números, ".", "_" y "-".');
+      process.exit(2);
+    }
+    const branch = getFlagValue('--branch', `wt/${name}`);
+    if (branch === 'main' || branch === 'master') {
+      console.error(`[tbc-harness] No se permite crear un worktree sobre la rama protegida '${branch}'.`);
+      process.exit(1);
+    }
+    const base = getFlagValue('--base', null);
+    const customPath = getFlagValue('--path', null);
+    const destPath = customPath ? resolve(target, customPath) : resolve(repoRoot, '..', `${basename(repoRoot)}-wt-${name}`);
+
+    if (existsSync(destPath)) {
+      console.error(`[tbc-harness] Ya existe la ruta destino: ${destPath}`);
+      process.exit(1);
+    }
+
+    const branchExists =
+      spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repoRoot }).status === 0;
+    const gitArgs = branchExists
+      ? ['worktree', 'add', destPath, branch]
+      : ['worktree', 'add', '-b', branch, destPath, ...(base ? [base] : [])];
+
+    const res = spawnSync('git', gitArgs, { cwd: repoRoot, encoding: 'utf8' });
+    if (res.status !== 0) {
+      console.error(`[tbc-harness] No se pudo crear el worktree:\n${res.stderr || res.stdout}`);
+      process.exit(1);
+    }
+
+    console.log(`\n[tbc-harness] Worktree creado:`);
+    console.log(`  ✓ Ruta:  ${destPath}`);
+    console.log(`  ✓ Rama:  ${branch}`);
+    console.log(`  ℹ Para eliminarlo al terminar: node .tbc-harness/cli.mjs worktree remove ${name} --delete-branch\n`);
+    return;
+  }
+
+  if (sub === 'remove') {
+    const selector = args[2];
+    if (!selector || selector.startsWith('--')) {
+      console.error('[tbc-harness] Uso: tbc-harness worktree remove <nombre|ruta> [--delete-branch] [--force] [--target <dir>]');
+      process.exit(2);
+    }
+    const force = hasFlag('--force');
+    const deleteBranch = hasFlag('--delete-branch');
+    const list = parseWorktrees(repoRoot);
+    const mainWt = list[0];
+    const mainBase = mainWt ? basename(mainWt.path) : basename(repoRoot);
+    const selectorPath = resolve(target, selector).toLowerCase();
+
+    const found = list.find((wt) => {
+      const wtPath = resolve(wt.path).toLowerCase();
+      const wtBase = basename(wt.path);
+      return (
+        wtPath === selectorPath ||
+        wtBase === `${mainBase}-wt-${selector}` ||
+        wtBase === selector ||
+        wt.branch === `wt/${selector}` ||
+        wt.branch === selector
+      );
+    });
+
+    if (!found) {
+      console.error(`[tbc-harness] No se encontró ningún worktree que coincida con '${selector}'. Corré 'worktree list' para ver los activos.`);
+      process.exit(1);
+    }
+    if (mainWt && resolve(found.path).toLowerCase() === resolve(mainWt.path).toLowerCase()) {
+      console.error('[tbc-harness] No se puede eliminar el worktree principal.');
+      process.exit(1);
+    }
+
+    const rmArgs = ['worktree', 'remove', ...(force ? ['--force'] : []), found.path];
+    const res = spawnSync('git', rmArgs, { cwd: repoRoot, encoding: 'utf8' });
+    if (res.status !== 0) {
+      console.error(`[tbc-harness] No se pudo eliminar el worktree '${found.path}':\n${res.stderr || res.stdout}`);
+      process.exit(1);
+    }
+    console.log(`  ✓ Worktree eliminado: ${found.path}`);
+
+    if (deleteBranch && found.branch && found.branch !== 'main' && found.branch !== 'master') {
+      const brRes = spawnSync('git', ['branch', force ? '-D' : '-d', found.branch], { cwd: repoRoot, encoding: 'utf8' });
+      if (brRes.status === 0) {
+        console.log(`  ✓ Rama local eliminada: ${found.branch}`);
+      } else {
+        console.log(`  ⚠ No se pudo borrar la rama '${found.branch}' (usá --force si no fue mergeada): ${(brRes.stderr || '').trim()}`);
+      }
+    }
+    return;
+  }
+
+  console.error('[tbc-harness] Subcomando de worktree inválido. Usá: add | list | remove');
+  process.exit(2);
+}
+
 switch (cmd) {
   case 'init':
     cmdInit();
@@ -675,6 +948,9 @@ switch (cmd) {
     break;
   case 'release-check':
     await cmdReleaseCheck();
+    break;
+  case 'worktree':
+    cmdWorktree();
     break;
   case '-h':
   case '--help':

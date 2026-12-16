@@ -42,7 +42,7 @@ function checkCommand(raw) {
   if (/\bTBC_ALLOW_[A-Z_]+\s*=|env:TBC_ALLOW_/i.test(raw)) {
     deny('activar un escape TBC_ALLOW_* lo decide la persona, no el agente.');
   }
-  if (/--allow-(test-edit|deps|main|suppress)\b/.test(cmd)) {
+  if (/--allow-(test-edit|deps|main|suppress|rules)\b/.test(cmd)) {
     deny('los flags --allow-* de check-phase son escapes y los usa solo la persona.');
   }
   if (/--skip-verify\b/.test(cmd)) {

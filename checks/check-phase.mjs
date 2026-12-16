@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Gate determinista de fase / pre-commit para tbc-harness.
 // Cero dependencias externas. Node 18+.
-// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--require-tasks]
+// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--allow-rules] [--require-tasks]
 
 import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -12,6 +12,7 @@ const allowMain = flags.has('--allow-main');
 const allowTestEdit = flags.has('--allow-test-edit') || process.env.TBC_ALLOW_TEST_EDIT === '1';
 const allowDeps = flags.has('--allow-deps') || process.env.TBC_ALLOW_DEPS === '1';
 const allowSuppress = flags.has('--allow-suppress') || process.env.TBC_ALLOW_SUPPRESS === '1';
+const allowRules = flags.has('--allow-rules') || process.env.TBC_ALLOW_RULES === '1';
 const requireTasks = flags.has('--require-tasks');
 
 function loadConfig() {
@@ -273,6 +274,176 @@ for (const f of files) {
         `Dependencia(s) nueva(s) sin aprobación en '${f}': ${lista}. ` +
         `Aprobalo como D-xx y que la persona corra el commit con TBC_ALLOW_DEPS=1.`
       );
+    }
+  }
+}
+
+// 4d. Motor declarativo de reglas por proyecto (.tbc-harness/rules.json)
+function globToRegExp(pattern) {
+  const norm = String(pattern).replaceAll('\\', '/');
+  let re = '^';
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
+    if (ch === '*') {
+      if (norm[i + 1] === '*') {
+        if (norm[i + 2] === '/') {
+          re += '(?:.*/)?';
+          i += 2;
+        } else {
+          re += '.*';
+          i += 1;
+        }
+      } else {
+        re += '[^/]*';
+      }
+    } else if (ch === '?') {
+      re += '[^/]';
+    } else if (ch === '{') {
+      const end = norm.indexOf('}', i + 1);
+      if (end !== -1) {
+        const alts = norm
+          .slice(i + 1, end)
+          .split(',')
+          .map((s) => s.replace(/[.+^$|()[\]\\]/g, '\\$&'));
+        re += `(?:${alts.join('|')})`;
+        i = end;
+      } else {
+        re += '\\{';
+      }
+    } else if (/[.+^$|()[\]\\]/.test(ch)) {
+      re += '\\' + ch;
+    } else {
+      re += ch;
+    }
+  }
+  return new RegExp(re + '$');
+}
+
+function matchesAnyGlob(relPath, globs) {
+  if (!globs || globs.length === 0) return true;
+  const list = Array.isArray(globs) ? globs : [globs];
+  return list.some((g) => globToRegExp(g).test(relPath));
+}
+
+function extractImportsFromLine(line, ext) {
+  const specs = [];
+  // JS / TS: import ... from 'x', export ... from 'x', import 'x', import('x'), require('x')
+  for (const m of line.matchAll(/\b(?:import|export)\s+(?:[^'"]+\s+from\s+)?['"]([^'"]+)['"]/g)) specs.push(m[1]);
+  for (const m of line.matchAll(/\b(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) specs.push(m[1]);
+  // Python: from pkg.mod import x | import pkg.mod
+  if (ext === '.py') {
+    const pyFrom = line.match(/^\s*from\s+([A-Za-z0-9_.]+)\s+import\b/);
+    if (pyFrom) specs.push(pyFrom[1]);
+    const pyImp = line.match(/^\s*import\s+([A-Za-z0-9_.]+)/);
+    if (pyImp) specs.push(pyImp[1]);
+  }
+  // C# / .NET: using Foo.Bar;
+  if (ext === '.cs') {
+    const cs = line.match(/^\s*(?:global\s+)?using\s+(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z_][A-Za-z0-9_.]*)\s*;/);
+    if (cs) specs.push(cs[1]);
+  }
+  // Go: import "pkg/path" o línea dentro de bloque import (...)
+  if (ext === '.go') {
+    const goImp = line.match(/^\s*(?:import\s+)?(?:[A-Za-z_.]\s+)?"([^"]+)"\s*(?:\/\/.*)?$/);
+    if (goImp) specs.push(goImp[1]);
+  }
+  // Rust: use crate::foo::bar;
+  if (ext === '.rs') {
+    const rs = line.match(/^\s*(?:pub\s+)?use\s+([A-Za-z0-9_:]+)/);
+    if (rs) specs.push(rs[1]);
+  }
+  return specs;
+}
+
+const rulesPath = '.tbc-harness/rules.json';
+if (existsSync(rulesPath)) {
+  let rulesCfg = null;
+  try {
+    rulesCfg = JSON.parse(readFileSync(rulesPath, 'utf8'));
+  } catch (err) {
+    errors.push(`No se pudo parsear '${rulesPath}': ${err.message}. Corregí el JSON antes de commitear.`);
+  }
+
+  if (rulesCfg && typeof rulesCfg === 'object') {
+    const forbiddenPatterns = Array.isArray(rulesCfg.forbiddenPatterns) ? rulesCfg.forbiddenPatterns : [];
+    const importBoundaries = Array.isArray(rulesCfg.importBoundaries) ? rulesCfg.importBoundaries : [];
+
+    for (const rule of forbiddenPatterns) {
+      const id = rule.id ?? 'custom-pattern';
+      let re;
+      try {
+        re = new RegExp(rule.regex, rule.flags ?? '');
+      } catch (err) {
+        errors.push(`Regla '${id}' en '${rulesPath}' tiene regex inválida: ${err.message}`);
+        continue;
+      }
+      const include = rule.globs ?? rule.glob;
+      const exclude = rule.excludeGlobs ?? rule.excludeGlob;
+      const sev = rule.severity === 'warn' ? 'warn' : 'error';
+
+      for (const f of files) {
+        const norm = f.replaceAll('\\', '/');
+        if (norm.startsWith('.tbc-harness/')) continue;
+        if (!matchesAnyGlob(norm, include)) continue;
+        if (exclude && matchesAnyGlob(norm, exclude)) continue;
+
+        for (const line of addedLines(f)) {
+          if (!re.test(line)) continue;
+          const hint = rule.fixHint ? ` Sugerencia: ${rule.fixHint}` : '';
+          const msg = `[${id}] ${rule.message ?? 'Patrón prohibido por regla del proyecto'} en '${norm}': ${line.trim()}.${hint}`;
+          if (sev === 'warn') {
+            warnings.push(msg);
+          } else if (allowRules) {
+            warnings.push(`TBC_ALLOW_RULES=1 activo: se permitió [${id}] en '${norm}'.`);
+          } else {
+            errors.push(`${msg} (Si fue aprobado por el usuario, usá TBC_ALLOW_RULES=1.)`);
+          }
+          break;
+        }
+      }
+    }
+
+    for (const rule of importBoundaries) {
+      const id = rule.id ?? 'import-boundary';
+      let forbidRe;
+      try {
+        forbidRe = new RegExp(rule.forbidImportRegex, rule.flags ?? '');
+      } catch (err) {
+        errors.push(`Regla '${id}' en '${rulesPath}' tiene forbidImportRegex inválida: ${err.message}`);
+        continue;
+      }
+      const include = rule.fromGlobs ?? rule.fromGlob;
+      const exclude = rule.excludeGlobs ?? rule.excludeGlob;
+      const sev = rule.severity === 'warn' ? 'warn' : 'error';
+
+      for (const f of files) {
+        const norm = f.replaceAll('\\', '/');
+        if (norm.startsWith('.tbc-harness/')) continue;
+        if (!matchesAnyGlob(norm, include)) continue;
+        if (exclude && matchesAnyGlob(norm, exclude)) continue;
+        const ext = norm.match(/(\.[a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? '';
+
+        let matchedSpec = null;
+        for (const line of addedLines(f)) {
+          const specs = extractImportsFromLine(line, ext);
+          const bad = specs.find((s) => forbidRe.test(s));
+          if (bad) {
+            matchedSpec = bad;
+            break;
+          }
+        }
+        if (matchedSpec) {
+          const hint = rule.fixHint ? ` Sugerencia: ${rule.fixHint}` : '';
+          const msg = `[${id}] ${rule.message ?? 'Import prohibido por frontera de arquitectura'} en '${norm}' (importa '${matchedSpec}').${hint}`;
+          if (sev === 'warn') {
+            warnings.push(msg);
+          } else if (allowRules) {
+            warnings.push(`TBC_ALLOW_RULES=1 activo: se permitió [${id}] en '${norm}'.`);
+          } else {
+            errors.push(`${msg} (Si fue aprobado por el usuario, usá TBC_ALLOW_RULES=1.)`);
+          }
+        }
+      }
     }
   }
 }
