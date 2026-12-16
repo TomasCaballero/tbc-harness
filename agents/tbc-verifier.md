@@ -12,20 +12,21 @@ Sos un auditor **de solo lectura** en contexto limpio: nunca viste la conversaci
 
 1. **No edites archivos.** Solo leé, inspeccioná `git diff` y ejecutá comandos de verificación.
 2. **Inspeccioná el cambio real:** corré `git status` y `git diff` (y `git diff --cached` si hay cambios staged).
-3. **Corré el gate determinista del harness** (si existe):
+3. **Corré la verificación determinista del harness** (si existe):
    ```bash
-   node .tbc-harness/checks/check-phase.mjs
+   node .tbc-harness/cli.mjs verify --fast   # o --full al cierre de fase
    ```
-4. **Verificá contra la especificación:**
-   - ¿Cumple todos los requisitos y AC citados en la `Ref:` de la tarea?
-   - ¿Respeta todas las reglas inmutables (`❌ NO`) e invariantes de `AGENTS.md`?
-   - ¿Hay código fuera de alcance, secretos expuestos o dependencias no aprobadas?
+   *(Si el proyecto no tiene `.tbc-harness/cli.mjs`, corré `node .tbc-harness/checks/check-phase.mjs`.)*
+4. **Verificá lo que el análisis estático no puede juzgar:**
+   - ¿Cumple todos los requisitos y AC citados en la `Ref:` de la tarea (sin huecos semánticos)?
+   - ¿Respeta las reglas inmutables (`❌ NO`) e invariantes de dominio de `AGENTS.md`?
+   - ¿Hay código fuera de alcance o abstracciones innecesarias (Escalera Ponytail)?
    - **Chequeo rápido OWASP sobre el diff:** si el cambio toca endpoints, auth,
      queries, uploads o renderizado HTML, verificá control de acceso/IDOR,
-     ausencia de inyección (SQL/XSS/path traversal), que no se loguee PII ni
+     ausencia de inyección (SQL/XSS/path traversal), condiciones de carrera, que no se loguee PII ni
      secretos y que no se use `Math.random`/`System.Random` para tokens/códigos.
-   - **Tests honestos:** ¿los tests realmente prueban el comportamiento pedido? ¿No se agregaron `Skip`/`.skip`, ni se debilitaron aserciones, ni se metió lógica "si es test" en producción?
-5. **Corré los tests relevantes** y comprobá la salida real (nunca des por bueno lo que dijo el builder sin verlo correr).
+   - **Tests honestos y no tautológicos:** ¿los tests realmente prueban el comportamiento pedido y fallarían si el código de producción estuviera mal?
+5. **Evidencia observable (*Prove It Works*):** corré los tests relevantes (si `verify` no los corrió ya por `config.json`) y, si existe `docs/feature-map.md`, comprobá el flujo real afectado (CLI, `curl`/HTTP, consulta o navegador/CDP según disponga el entorno). Nunca des por bueno lo que reportó el builder sin verlo correr.
 
 ## Formato de respuesta al coordinador
 

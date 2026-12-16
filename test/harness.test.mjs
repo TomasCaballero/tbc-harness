@@ -739,3 +739,12 @@ test('tbc-harness worktree add, list y remove aíslan spikes y rechazan ramas pr
   assert.match(removed.stdout, /Worktree eliminado/);
   assert.match(removed.stdout, /Rama local eliminada: wt\/spike-cache/);
 });
+
+test('init instala las skills tbc-router y promote-rule y el helper run-compact.mjs', (t) => {
+  const { dir } = tempRepo(t);
+  const r = init(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(join(dir, '.claude', 'skills', 'tbc-router', 'SKILL.md'), 'utf8'), /name: tbc-router/);
+  assert.match(readFileSync(join(dir, '.claude', 'skills', 'promote-rule', 'SKILL.md'), 'utf8'), /name: promote-rule/);
+  assert.match(readFileSync(join(dir, '.tbc-harness', 'checks', 'run-compact.mjs'), 'utf8'), /export function runCompact/);
+});

@@ -55,33 +55,37 @@ con `invoke_subagent` / `define_subagent`, etc.), el agente principal actúa
 fuente ni aplica ediciones masivas en su propia ventana de contexto.
 
 Por cada tarea (o bloque atómico de tareas de la misma fase):
-1. Marcar `[ ]` → `[/]` en `docs/tareas_vX.Y.Z.md`.
+1. Marcar `[ ]` → `[/]` en `docs/tareas_vX.Y.Z.md`. Si la tarea tiene alguna ambigüedad no cubierta por su `Ref:`, resumir en máx. 5 líneas objetivo, alcance mínimo, qué queda fuera y `done-check` antes de editar.
 2. **Despachar `tbc-builder`** (definición en `agents/tbc-builder.md` / `.claude/agents/tbc-builder.md`)
    pasándole únicamente: la tarea, su `Ref:`, las reglas relevantes de `AGENTS.md`
    y los comandos de test. El builder consulta el grafo, edita el código, corre
-   los tests y devuelve un resumen corto.
-3. **Despachar `tbc-verifier`** (definición en `agents/tbc-verifier.md` / `.claude/agents/tbc-verifier.md`)
-   en **contexto limpio** (sin el historial del builder) para auditar el `git diff`,
-   correr `node .tbc-harness/checks/check-phase.mjs` y verificar los tests.
+   `node .tbc-harness/cli.mjs verify --fast` (o los tests de la tarea) y devuelve un resumen corto.
+3. **Verificación por niveles (evitar gasto inútil de tokens):**
+   - **Siempre por tarea:** gate determinista (`node .tbc-harness/cli.mjs verify --fast` o `check-phase.mjs`, 0 tokens de LLM revisor).
+   - **Despachar `tbc-verifier`** (definición en `agents/tbc-verifier.md` / `.claude/agents/tbc-verifier.md`) en **contexto limpio** (sin el historial del builder) de forma **obligatoria** en:
+     - tareas de **alto riesgo** (auth, permisos, dinero, migraciones, concurrencia, cambios transversales o ACs complejos), y
+     - el **cierre de cada fase** (verificando el diff acumulado de la fase antes del commit).
+   - En tareas mecánicas/scaffolding de bajo riesgo dentro de la misma fase, podés omitir el subagente `tbc-verifier` intermedio si `verify --fast` pasó en verde, y dejar la auditoría limpia para el cierre de la fase.
 4. Si `tbc-verifier` devuelve `RECHAZADO`: reenviar sus hallazgos al `tbc-builder`
-   y volver a verificar (máximo **3 intentos**; si sigue fallando, parar y escalar
+   y volver a verificar (máximo **3 intentos**, aplicando *Attack the Premise* tras el 2.º fallo; si sigue fallando, parar y escalar
    al usuario dejando la tarea en `[/]`).
-5. Si `tbc-verifier` devuelve `APROBADO`: marcar `[/]` → `[x]` con la línea
+5. Si pasa la verificación (`verify --fast` en bajo riesgo, o `APROBADO` de `tbc-verifier`): marcar `[/]` → `[x]` con la línea
    `**Hecho (AAAA-MM-DD):**` usando el resumen recibido, y actualizar el Resumen
    y §1. No adelantar tareas de otra fase.
 
 *(Si el entorno no dispone de subagentes, ejecutá los mismos pasos en esta sesión
-aplicando el Paso Ponytail de AGENTS §3.2 y corriendo `check-phase.mjs` antes de
+aplicando el Paso Ponytail de AGENTS §3.2 y corriendo `verify --fast` / `check-phase.mjs` antes de
 cerrar cada tarea.)*
 
 ## Paso 3 — Verificar la fase
 
-1. Correr el **Verde base** completo (§0 del documento) y los tests de la fase
+1. Correr `node .tbc-harness/cli.mjs verify --full` (si existe `.tbc-harness/config.json`), el **Verde base** completo (§0 del documento) y los tests de la fase
    según indique la tarea (ej. `--filter "Fase=N"` o su equivalente en el test
-   runner), más la cobertura si la fase la exige.
+   runner), más la cobertura si la fase la exige. Si no corriste `tbc-verifier` en la última tarea, ejecutalo ahora sobre el diff de la fase.
 2. Si algo falla ⇒ Paso 5 (reparar). No se pasa al commit en rojo.
 3. Revisar la `✅ Definition of Done` y marcar sus casillas.
-4. Si la fase tiene verificaciones **manuales**, presentarlas así y **esperar**:
+4. **Evidencia observable antes de pedir manuales:** si existe `docs/feature-map.md`, consultalo para levantar y probar los flujos afectados que tu entorno pueda comprobar (CLI, `curl`/HTTP, consulta de solo lectura, navegador/CDP) y adjuntá la evidencia real (comando + resultado observado). Solo pedí a la persona lo que tu entorno no puede observar.
+5. Si la fase tiene verificaciones **manuales** pendientes, presentarlas así y **esperar**:
 
    ```
    ## Verificación manual — Fase N
@@ -100,7 +104,7 @@ cerrar cada tarea.)*
    Una sola tanda por fase, con todo lo manual junto. Lo que puedas comprobar
    vos (un comando, un `curl`, una consulta de solo lectura), comprobalo: no se
    lo pidas a la persona.
-5. Si responde que algo no anda ⇒ Paso 5 y, al terminar, volver a pedir **solo**
+6. Si responde que algo no anda ⇒ Paso 5 y, al terminar, volver a pedir **solo**
    los puntos afectados.
 
 ## Paso 4 — Commit y push
@@ -124,8 +128,13 @@ Con todo en verde y lo manual aprobado:
 ## Paso 5 — Reparar
 
 - Se repara el **código de producción**, no el test. Buscá la causa raíz.
+- ***Attack the Premise*:** tras **2 intentos fallidos** que compartan la misma
+  hipótesis, pará antes del 3.er intento, escribí qué premisa estabas dando por
+  cierta y comprobala directamente contra la realidad (log, query, estado real).
 - Error técnico no trivial ⇒ `walkthroughs/troubleshooting_<tema>.md` (síntoma,
-  causa raíz, solución), como pide AGENTS §3.6.
+  causa raíz, solución), como pide AGENTS §3.6. Si el error se repitió o es
+  prevenible mecánicamente, evaluá la skill `promote-rule` para bajarlo a
+  arquitectura/tipos o a `.tbc-harness/rules.json`.
 - Si a los tres intentos sobre la misma falla sigue en rojo, **parar**: explicar
   qué probaste, qué creés que pasa y qué necesitás. La tarea queda `[/]` y el
   bloqueo va a §1.
@@ -133,7 +142,9 @@ Con todo en verde y lo manual aprobado:
 ## Tests: no se hace trampa
 
 Un test escrito según el plan es la especificación del AC: si falla, el que está
-mal es el código hasta que se demuestre lo contrario.
+mal es el código hasta que se demuestre lo contrario. Gran parte de estas
+prohibiciones ya se aplican mecánicamente con `check-phase.mjs` y `guard.mjs`
+(no intentes esquivarlos):
 
 - ❌ **Prohibido** para que un test pase: cambiar valores esperados o
   aserciones, borrar o comentar tests, saltearlos (`Skip`, `.skip`, `xfail`),

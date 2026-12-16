@@ -128,6 +128,9 @@ Link al PRD canónico: `[PRD](docs/PRD.md) — fuente canónica de requerimiento
    (no copiarlo acá). Notación: `[ ]` sin iniciar · `[/]` en progreso · `[x]` hecha.
 5. **Troubleshooting:** todo error técnico no trivial se documenta en
    `walkthroughs/troubleshooting_<tema>.md` con síntoma, causa raíz y solución.
+   Si el error se repite o es prevenible mecánicamente, usar `promote-rule` para
+   bajarlo a arquitectura/tipos o `.tbc-harness/rules.json` en lugar de engordar
+   este archivo.
 6. **Cambios transversales:** si una tarea obliga a tocar un módulo fuera de su
    foco: alcance mínimo, sin refactor adyacente sin aprobación, el **por qué**
    va en el commit, correr los tests del módulo tocado (o crear uno básico), y
@@ -156,6 +159,9 @@ y rutas base de cada app. Nada de librerías triviales.
 
 Si un comando no se pudo verificar en el repo y el usuario lo dictó, va igual;
 si nadie lo sabe, preguntá — nunca un genérico tipo `npm test` "por las dudas".
+Si el proyecto usa `tbc-harness`, sugerí registrar estos comandos reales en
+`.tbc-harness/config.json` (para `tbc-harness verify` y `release-check`) y, si
+tiene flujos críticos de UI/runtime, apuntar a `docs/feature-map.md`.
 
 **6. Reglas inmutables** — 3 a 8 viñetas `❌ **NO** <prohibición concreta>
 (<RF/RNF-xx>)`. Cada una sale de un RNF, de "Fuera de Alcance" o de una
