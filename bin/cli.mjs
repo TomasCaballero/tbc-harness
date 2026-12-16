@@ -2,7 +2,7 @@
 // CLI de tbc-harness: init | status | check
 // Cero dependencias externas. Node 18+.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync, copyFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execSync } from 'node:child_process';
@@ -31,7 +31,8 @@ function showHelp() {
 Uso:
   tbc-harness init [--agent all|agents|claude] [--force-hook] [--force-skills] [--target <dir>]
       Instala skills, subagentes (tbc-builder, tbc-verifier), verificadores
-      deterministas (.tbc-harness/checks/) y el git hook pre-commit.
+      deterministas (.tbc-harness/checks/), el git hook pre-commit y, para
+      Claude Code, un hook PreToolUse que impide al agente apagar esos controles.
       Las skills y subagentes que el proyecto ya cambió se conservan salvo --force-skills.
 
   tbc-harness status [--target <dir>]
@@ -81,6 +82,33 @@ function installTree(srcRoot, destRoot, force) {
   return kept;
 }
 
+const GUARD_COMMAND = 'node "$CLAUDE_PROJECT_DIR/.tbc-harness/checks/guard.mjs"';
+const GUARD_MATCHER = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit';
+
+// Agrega el hook al .claude/settings.json del proyecto sin tocar el resto. Idempotente.
+function installClaudeGuard(target) {
+  const path = join(target, '.claude', 'settings.json');
+  let settings = {};
+  if (existsSync(path)) {
+    try {
+      settings = JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      return { error: `${path} no es JSON válido; no se instaló el guardián. Corregilo y corré init de nuevo.` };
+    }
+  }
+  settings.hooks ??= {};
+  settings.hooks.PreToolUse ??= [];
+  const already = settings.hooks.PreToolUse.some((e) => (e.hooks ?? []).some((h) => h.command === GUARD_COMMAND));
+  if (already) return { path, added: false };
+  settings.hooks.PreToolUse.push({
+    matcher: GUARD_MATCHER,
+    hooks: [{ type: 'command', command: GUARD_COMMAND }],
+  });
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(settings, null, 2) + '\n');
+  return { path, added: true };
+}
+
 function cmdInit() {
   const target = resolve(getFlagValue('--target', process.cwd()));
   const agent = getFlagValue('--agent', 'all');
@@ -120,6 +148,7 @@ function cmdInit() {
   mkdirSync(checksDest, { recursive: true });
   copyFileSync(join(PKG_ROOT, 'bin', 'cli.mjs'), join(target, '.tbc-harness', 'cli.mjs'));
   copyFileSync(join(PKG_ROOT, 'checks', 'check-phase.mjs'), join(checksDest, 'check-phase.mjs'));
+  copyFileSync(join(PKG_ROOT, 'checks', 'guard.mjs'), join(checksDest, 'guard.mjs'));
   copyFileSync(
     join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs'),
     join(checksDest, 'controlar.mjs')
@@ -127,7 +156,14 @@ function cmdInit() {
   installed.push(`cli    → ${join(target, '.tbc-harness', 'cli.mjs')}`);
   installed.push(`checks → ${checksDest}`);
 
-  // 4. Git hook pre-commit
+  // 4. Hook PreToolUse de Claude Code (guard.mjs): el agente no puede apagar los gates.
+  if (agent === 'all' || agent === 'claude') {
+    const res = installClaudeGuard(target);
+    if (res.error) console.log(`[tbc-harness] ⚠ ${res.error}`);
+    else installed.push(`guard  → ${res.path}${res.added ? '' : ' (ya estaba)'}`);
+  }
+
+  // 5. Git hook pre-commit
   const gitHooksDir = join(target, '.git', 'hooks');
   if (existsSync(join(target, '.git'))) {
     mkdirSync(gitHooksDir, { recursive: true });

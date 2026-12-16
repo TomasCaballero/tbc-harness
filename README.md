@@ -11,10 +11,11 @@
    - **`tbc-builder`:** consulta `graphify-out/`, edita el código, corre los tests de la tarea y devuelve un resumen compacto.
    - **`tbc-verifier`:** audita el `git diff` en **contexto limpio** (sin ver la conversación del builder), corre el gate determinista y los tests, y emite un veredicto binario (`APROBADO` / `RECHAZADO`).
 2. **Gates deterministas en Node 18+ (`checks/`):**
-   - `check-phase.mjs`: bloquea commits en `main`/`master`, archivos sensibles (`.env`, claves, certificados), **secretos hardcodeados en el diff** (API keys, private keys, contraseñas en connection strings), **dependencias nuevas sin aprobación** en `package.json`/`*.csproj`/`requirements*.txt` (escape: `TBC_ALLOW_DEPS=1`), trampas en tests (`Skip`, `.skip`, `xfail`, `@Disabled`, `@Ignore`) y **protección *append-only* sobre tests existentes** (escape: `TBC_ALLOW_TEST_EDIT=1`).
+   - `check-phase.mjs`: bloquea commits en `main`/`master`, archivos sensibles (`.env`, claves, certificados), **secretos hardcodeados en el diff** (API keys, private keys, contraseñas en connection strings), **dependencias nuevas sin aprobación** en `package.json`, `*.csproj`, `Directory.Packages.props`, `requirements*.txt`, `pyproject.toml`, `Cargo.toml` y `go.mod` (compara contra `HEAD`: un manifiesto nuevo cuenta entero y subir una versión no cuenta; escape: `TBC_ALLOW_DEPS=1`), trampas en tests (`Skip`, `.skip`, `xfail`, `@Disabled`, `@Ignore`) y **protección *append-only* sobre tests existentes** (escape: `TBC_ALLOW_TEST_EDIT=1`).
    - `controlar.mjs`: verificación mecánica de cobertura y trazabilidad entre PRD, DER, plan y tareas.
 3. **Git hook `pre-commit` (`hooks/`):** ejecuta `check-phase.mjs --staged` automáticamente antes de cada commit.
-4. **CLI sin dependencias (`bin/cli.mjs`):** `init`, `status`, `check` y `release-check`.
+4. **Guardián para Claude Code (`checks/guard.mjs`):** hook `PreToolUse` que `init` registra en `.claude/settings.json`. Impide que el agente apague los gates: escapes `TBC_ALLOW_*` y flags `--allow-*`, `--no-verify` / `commit -n`, `core.hooksPath` / `HUSKY=0`, push forzado y editar `.tbc-harness/` o `.git/hooks/`. El agente programa normalmente y puede editar `.husky/` y `.claude/settings*.json`: solo se frena el cambio que quite el guardián, ponga `disableAllHooks` o deje el JSON inválido. Los escapes siguen disponibles, pero los usa la persona desde su terminal. No es un sandbox: corta los atajos obvios.
+5. **CLI sin dependencias (`bin/cli.mjs`):** `init`, `status`, `check` y `release-check`.
 
 ## Instalación en un proyecto
 
@@ -27,7 +28,8 @@ npx github:TomasCaballero/tbc-harness init
 Esto instala:
 - `.agents/skills/` y `.claude/skills/` (las 10 skills)
 - `.agents/agents/` y `.claude/agents/` (`tbc-builder.md` y `tbc-verifier.md`)
-- `.tbc-harness/checks/` (`check-phase.mjs` y `controlar.mjs`)
+- `.tbc-harness/checks/` (`check-phase.mjs`, `controlar.mjs` y `guard.mjs`)
+- `.claude/settings.json` (se agrega el hook `PreToolUse`; el resto del archivo se respeta)
 - `.git/hooks/pre-commit`
 
 Si el proyecto ya tiene una skill o un subagente con el mismo nombre y su contenido cambió, `init` lo conserva y lo lista al final. Para reemplazarlos por la versión del harness: `init --force-skills`.

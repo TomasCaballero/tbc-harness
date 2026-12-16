@@ -126,44 +126,131 @@ for (const f of files) {
 }
 
 // 4c. Bloquear dependencias nuevas sin aprobación (Regla Ponytail)
-function getPkgDeps(jsonText) {
-  try {
-    const obj = JSON.parse(jsonText);
-    const out = new Set();
-    for (const sec of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
-      if (obj[sec] && typeof obj[sec] === 'object') {
-        for (const k of Object.keys(obj[sec])) out.add(k);
+// Se compara el conjunto de dependencias antes (HEAD) y después: un manifiesto nuevo
+// cuenta todo como nuevo, y subir la versión de una dependencia existente no cuenta.
+const depNamesFrom = (specs) =>
+  specs.map((s) => s.trim().split(/[\s=<>!~;\[(@]/)[0].toLowerCase()).filter(Boolean);
+
+function tomlSections(text) {
+  // Devuelve [{ section, line }] ignorando comentarios.
+  let section = '';
+  const out = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/\s+#.*$/, '').trim();
+    if (!line || line.startsWith('#')) continue;
+    const h = line.match(/^\[\[?([^\]]+)\]\]?$/);
+    if (h) section = h[1].trim();
+    else out.push({ section, line });
+  }
+  return out;
+}
+
+const depExtractors = [
+  {
+    test: /(^|\/)package\.json$/i,
+    deps(text) {
+      const obj = JSON.parse(text);
+      const out = [];
+      for (const sec of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+        if (obj[sec] && typeof obj[sec] === 'object') out.push(...Object.keys(obj[sec]));
       }
-    }
-    return out;
+      return out;
+    },
+  },
+  {
+    test: /\.(cs|fs|vb)proj$|(^|\/)Directory\.Packages\.props$/i,
+    deps: (text) => [...text.matchAll(/<Package(?:Reference|Version)\s+[^>]*Include="([^"]+)"/gi)].map((m) => m[1].toLowerCase()),
+  },
+  {
+    test: /(^|\/)requirements[^/]*\.txt$/i,
+    deps: (text) =>
+      depNamesFrom(text.split(/\r?\n/).map((l) => l.replace(/#.*$/, '')).filter((l) => l.trim() && !l.trim().startsWith('-'))),
+  },
+  {
+    test: /(^|\/)pyproject\.toml$/i,
+    deps(text) {
+      const out = [];
+      let inArray = false;
+      for (const { section, line } of tomlSections(text)) {
+        const poetry = /^tool\.poetry\.(.+\.)?(dev-)?dependencies$/.test(section);
+        if (poetry) {
+          const k = line.match(/^([A-Za-z0-9_.-]+)\s*=/);
+          if (k && k[1].toLowerCase() !== 'python') out.push(k[1].toLowerCase());
+          continue;
+        }
+        const arraySection = section === 'project' || section === 'project.optional-dependencies' || section === 'dependency-groups';
+        if (!arraySection) continue;
+        if (!inArray) {
+          const start = section === 'project' ? /^dependencies\s*=\s*\[/ : /^[A-Za-z0-9_.-]+\s*=\s*\[/;
+          if (!start.test(line)) continue;
+          inArray = true;
+        }
+        out.push(...depNamesFrom([...line.matchAll(/"([^"]+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2])));
+        if (line.includes(']')) inArray = false;
+      }
+      return out;
+    },
+  },
+  {
+    test: /(^|\/)Cargo\.toml$/i,
+    deps(text) {
+      const out = [];
+      for (const { section, line } of tomlSections(text)) {
+        const named = section.match(/(?:^|\.)(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/);
+        if (named) {
+          out.push(named[1]);
+          continue;
+        }
+        if (!/(^|\.)(dev-|build-)?dependencies$/.test(section)) continue;
+        const k = line.match(/^([A-Za-z0-9_-]+)\s*=/);
+        if (k) out.push(k[1]);
+      }
+      return out;
+    },
+  },
+  {
+    test: /(^|\/)go\.mod$/i,
+    deps(text) {
+      const out = [];
+      let inBlock = false;
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.replace(/\/\/.*$/, '').trim();
+        if (/^require\s*\($/.test(line)) inBlock = true;
+        else if (inBlock && line === ')') inBlock = false;
+        else {
+          const m = inBlock ? line.match(/^(\S+)\s+v\S+/) : line.match(/^require\s+(\S+)\s+v\S+/);
+          if (m) out.push(m[1]);
+        }
+      }
+      return out;
+    },
+  },
+];
+
+function safeDeps(extractor, text) {
+  if (!text) return new Set();
+  try {
+    return new Set(extractor.deps(text));
   } catch {
-    return new Set();
+    return null; // Manifiesto ilegible: no se puede comparar.
   }
 }
 
 const hasHeadForDeps = Boolean(tryGit('rev-parse --verify HEAD'));
 for (const f of files) {
   const norm = f.replaceAll('\\', '/');
-  const addedDeps = [];
+  const extractor = depExtractors.find((e) => e.test.test(norm));
+  if (!extractor) continue;
 
-  if (/(^|\/)package\.json$/i.test(norm)) {
-    const oldText = hasHeadForDeps ? tryGit(`show "HEAD:${norm}"`) : '';
-    const newText = onlyStaged ? tryGit(`show ":${norm}"`) : (existsSync(f) ? readFileSync(f, 'utf8') : '');
-    if (oldText && newText) {
-      const oldDeps = getPkgDeps(oldText);
-      const newDeps = getPkgDeps(newText);
-      for (const d of newDeps) if (!oldDeps.has(d)) addedDeps.push(d);
-    }
-  } else if (/\.csproj$/i.test(norm) || /(^|\/)requirements.*\.txt$/i.test(norm)) {
-    for (const line of addedLines(f).map((l) => l.trim())) {
-      if (/\.csproj$/i.test(norm)) {
-        const m = line.match(/<PackageReference\s+[^>]*Include="([^"]+)"/i);
-        if (m) addedDeps.push(m[1]);
-      } else if (line && !line.startsWith('#') && !line.startsWith('-')) {
-        addedDeps.push(line.split(/[=<>!~\s]/)[0]);
-      }
-    }
+  const oldText = hasHeadForDeps ? tryGit(`show "HEAD:${norm}"`) : '';
+  const newText = onlyStaged ? tryGit(`show ":${norm}"`) : existsSync(f) ? readFileSync(f, 'utf8') : '';
+  const oldDeps = safeDeps(extractor, oldText);
+  const newDeps = safeDeps(extractor, newText);
+  if (!oldDeps || !newDeps) {
+    warnings.push(`No se pudo leer '${f}' para comparar dependencias; revisalo a mano.`);
+    continue;
   }
+  const addedDeps = [...newDeps].filter((d) => !oldDeps.has(d));
 
   if (addedDeps.length > 0) {
     const lista = addedDeps.join(', ');
@@ -172,7 +259,7 @@ for (const f of files) {
     } else {
       errors.push(
         `Dependencia(s) nueva(s) sin aprobación en '${f}': ${lista}. ` +
-        `Aprobalo como D-xx y corré con TBC_ALLOW_DEPS=1.`
+        `Aprobalo como D-xx y que la persona corra el commit con TBC_ALLOW_DEPS=1.`
       );
     }
   }
