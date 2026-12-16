@@ -296,3 +296,263 @@ test('detecta dependencias nuevas en pyproject, Cargo y go.mod', (t) => {
   assert.match(r.stderr, /go\.mod': golang\.org\/x\/sync\./);
   assert.doesNotMatch(r.stderr, /fastapi|serde|pkg\/errors/);
 });
+
+// --- Fase 1: worktrees, trampas extra, supresiones, blast radius, guard destructivo, controlar --strict, run-compact y verify ---
+
+const CONTROLAR = join(ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs');
+// Armados en partes para que check-phase no los marque sobre este propio archivo de tests.
+const ONLY_CALL = (fn) => `${fn}.${'only'}('a', () => {})`;
+const TS_IGNORE = '// ' + '@ts-' + 'ignore';
+const ESLINT_DIS = '// ' + 'eslint-' + 'disable';
+const ESLINT_NEXT_OK = '// ' + 'eslint-' + 'disable-next-line no-console -- salida esperada de CLI';
+const PRAGMA_DIS = '#' + 'pragma warning disable CS0168';
+const PY_TYPE_IGN = 'x = 1  # ' + 'type: ' + 'ignore';
+const PY_NOQA = 'import os  # ' + 'noqa';
+const GO_NOLINT = 'x := 1 //' + 'nolint';
+
+test('init funciona dentro de un Git worktree donde .git es un archivo', (t) => {
+  const { dir, git } = tempRepo(t);
+  const wtDir = join(mkdtempSync(join(tmpdir(), 'tbc-wt-')), 'wt');
+  t.after(() => rmSync(dirname(wtDir), { recursive: true, force: true }));
+  git('worktree', 'add', '-b', 'wt-test', wtDir);
+
+  const r = init(wtDir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /hook\s+→.*pre-commit/);
+  const hooksDir = resolve(wtDir, execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: wtDir, encoding: 'utf8' }).trim());
+  assert.match(readFileSync(join(hooksDir, 'pre-commit'), 'utf8'), /check-phase\.mjs/);
+});
+
+test('check-phase detecta trampas de aislamiento y skip adicionales en JS/Go/Rust', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, 'tests/a.test.js', `${ONLY_CALL('it')}\n${'fit'}('b', () => {})\nt.${'skip'}('c')\n`);
+  write(dir, 'tests/a_test.go', `func TestA(t *testing.T) { t.${'Skip'}("x") }\n`);
+  write(dir, 'tests/a_test.rs', `#[${'ignore'}]\nfn a() {}\n`);
+  const r = check(dir);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /\.only\(\)/);
+  assert.match(r.stderr, /fit \/ fdescribe/);
+  assert.match(r.stderr, /t\.skip\(\)/);
+  assert.match(r.stderr, /t\.Skip\(\)/);
+  assert.match(r.stderr, /#\[ignore\]/);
+});
+
+test('check-phase bloquea supresiones de tipos/linter y permite eslint-disable-next-line justificado', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, 'src/a.ts', `${TS_IGNORE}\nconst a = 1;\n${ESLINT_NEXT_OK}\nconsole.log(a);\n`);
+  write(dir, 'src/b.js', `${ESLINT_DIS}\nconst b = 2;\n`);
+  write(dir, 'src/C.cs', `${PRAGMA_DIS}\nclass C {}\n`);
+  write(dir, 'src/d.py', `${PY_TYPE_IGN}\n${PY_NOQA}\n`);
+  write(dir, 'src/e.go', `package main\nfunc f() { ${GO_NOLINT} }\n`);
+  write(dir, 'docs/notas.md', `${TS_IGNORE}\n${ESLINT_DIS}\n`);
+
+  const r = check(dir);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /@ts-ignore/);
+  assert.match(r.stderr, /eslint-disable sin justificación.*src\/b\.js/);
+  assert.doesNotMatch(r.stderr, /src\/a\.ts.*eslint-disable/);
+  assert.match(r.stderr, /#pragma warning disable/);
+  assert.match(r.stderr, /# type: ignore/);
+  assert.match(r.stderr, /# noqa/);
+  assert.match(r.stderr, /\/\/nolint/);
+  assert.doesNotMatch(r.stderr, /docs\/notas\.md/);
+
+  const ok = check(dir, '--allow-suppress');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /TBC_ALLOW_SUPPRESS=1 activo/);
+});
+
+test('check-phase emite alerta de blast radius respetando config.json e ignorando lockfiles', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, '.tbc-harness/config.json', JSON.stringify({ budgets: { maxFilesPerTask: 2, maxDiffLines: 5 } }));
+  write(dir, 'src/a.js', '1\n2\n3\n4\n5\n6\n');
+  write(dir, 'src/b.js', '1\n');
+  write(dir, 'src/c.js', '1\n');
+  write(dir, 'package-lock.json', 'x\n'.repeat(50));
+  const r = check(dir);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Blast radius alto:.*archivo\(s\) tocados/);
+  assert.match(r.stdout, /Blast radius alto:.*línea\(s\) cambiadas/);
+});
+
+test('guard bloquea comandos git destructivos y flags de bypass nuevos, y deja pasar comandos seguros', () => {
+  const bloqueados = [
+    'node .tbc-harness/checks/check-phase.mjs --allow-suppress',
+    'node .tbc-harness/cli.mjs release-check --skip-verify',
+    'git reset --hard HEAD~1',
+    'git reset --merge',
+    'git checkout -- src/app.js',
+    'git checkout .',
+    'git restore src/app.js',
+    'git restore --worktree src/app.js',
+    'git restore -SW src/app.js',
+    'git clean -fd',
+    'git clean --force',
+    'git stash drop',
+    'git stash clear',
+  ];
+  for (const c of bloqueados) {
+    const r = bash(c);
+    assert.equal(r.status, 2, `debería bloquear: ${c}`);
+    assert.match(r.stderr, /Bloqueado/);
+  }
+
+  const permitidos = [
+    'git checkout -b v1.1.0',
+    'git switch v1.0.0',
+    'git restore --staged src/app.js',
+    'git restore -S src/app.js',
+    'git clean -n',
+    'git stash list',
+  ];
+  for (const c of permitidos) {
+    const r = bash(c);
+    assert.equal(r.status, 0, `no debería bloquear: ${c}\n${r.stderr}`);
+  }
+});
+
+test('controlar --strict falla con candidatos activos y pasa si están en controlar-ignore.json', (t) => {
+  const { dir } = tempRepo(t);
+  write(dir, 'docs/PRD-001.md', '# PRD\n- **RF-01** Hacer algo.\n');
+  write(
+    dir,
+    'docs/plan_implementacion_v1.0.0.md',
+    '# Plan\n> - [PRD](PRD-001.md)\n## Fase 1 — Base\n### Objetivo\nOk\n### Cobertura PRD\nRF-01\n### 1.1 Paso\n**Verificación:** npm test\n'
+  );
+
+  const normal = spawnSync(process.execPath, [CONTROLAR], { cwd: dir, encoding: 'utf8' });
+  assert.equal(normal.status, 0, normal.stdout + normal.stderr);
+  assert.match(normal.stdout, /\[M-01\].*RF-01 no tiene ningún AC/);
+
+  const strictFail = spawnSync(process.execPath, [CONTROLAR, '--strict'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(strictFail.status, 1, strictFail.stdout + strictFail.stderr);
+
+  write(
+    dir,
+    '.tbc-harness/controlar-ignore.json',
+    JSON.stringify({ ignore: [{ contains: 'RF-01 no tiene ningún AC', reason: 'cubierto en otro repo' }] })
+  );
+  const strictPass = spawnSync(process.execPath, [CONTROLAR, '--strict'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(strictPass.status, 0, strictPass.stdout + strictPass.stderr);
+  assert.match(strictPass.stdout, /Ignorados por allowlist: 1/);
+  assert.match(strictPass.stdout, /Candidatos \(0\):/);
+});
+
+test('run y verify ejecutan comandos con salida compacta, truncado y sin ensuciar git status', (t) => {
+  const { dir, git } = tempRepo(t);
+  init(dir);
+  const localCli = join(dir, '.tbc-harness', 'cli.mjs');
+
+  // 1. run en comando que pasa (con ANSI y resumen TAP)
+  const okRun = spawnSync(
+    process.execPath,
+    [
+      localCli,
+      'run',
+      '--label',
+      'unit',
+      '--target',
+      dir,
+      '--',
+      process.execPath,
+      '-e',
+      'console.log("\\x1b[32m# tests 4\\n# pass 4\\n# fail 0\\x1b[0m")',
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(okRun.status, 0, okRun.stdout + okRun.stderr);
+  assert.match(okRun.stdout, /\[unit\] PASS.*tests: 4, pass: 4, fail: 0/);
+  assert.match(readFileSync(join(dir, '.tbc-harness', 'logs', 'last-unit.log'), 'utf8'), /# tests 4/);
+
+  // 2. run en comando que falla con salida ruidosa (> max-lines)
+  const failRun = spawnSync(
+    process.execPath,
+    [
+      localCli,
+      'run',
+      '--label',
+      'noisy',
+      '--max-lines',
+      '10',
+      '--target',
+      dir,
+      '--',
+      process.execPath,
+      '-e',
+      'for (let i = 1; i <= 40; i++) console.error("ERR línea " + i); process.exit(1);',
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(failRun.status, 1, failRun.stdout + failRun.stderr);
+  assert.match(failRun.stderr, /\[noisy\] FAIL \(exit 1/);
+  assert.match(failRun.stderr, /línea\(s\) omitidas/);
+
+  // 3. Los logs en .tbc-harness/logs/ NO ensucian git status
+  const statusOut = execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' });
+  assert.doesNotMatch(statusOut, /\.tbc-harness\/logs/);
+
+  // 4. verify --fast y verify --full con config.json
+  write(
+    dir,
+    '.tbc-harness/config.json',
+    JSON.stringify({
+      commands: {
+        lint: `"${process.execPath}" -e "console.log('lint ok')"`,
+        test: `"${process.execPath}" -e "console.log('# tests 2\\n# pass 2\\n# fail 0')"`,
+        testFiltered: `"${process.execPath}" -e "console.log('filter={filter}')"`,
+        build: `"${process.execPath}" -e "console.log('build ok')"`,
+        smoke: `"${process.execPath}" -e "console.log('smoke ok')"`,
+      },
+    })
+  );
+  git('add', '.');
+  git('commit', '-qm', 'setup');
+
+  const vFast = spawnSync(process.execPath, [localCli, 'verify', '--fast', '--filter', 'Fase1', '--target', dir], { encoding: 'utf8' });
+  assert.equal(vFast.status, 0, vFast.stdout + vFast.stderr);
+  assert.match(vFast.stdout, /\[lint\] PASS/);
+  assert.match(vFast.stdout, /\[test-filtered\] PASS.*filter=Fase1/);
+  assert.doesNotMatch(vFast.stdout, /\[build\]/);
+
+  const vFull = spawnSync(process.execPath, [localCli, 'verify', '--full', '--target', dir], { encoding: 'utf8' });
+  assert.equal(vFull.status, 0, vFull.stdout + vFull.stderr);
+  assert.match(vFull.stdout, /\[build\] PASS/);
+  assert.match(vFull.stdout, /\[smoke\] PASS/);
+});
+
+test('release-check ejecuta verificación configurada y bloquea si falla un comando', (t) => {
+  const { dir, git } = tempRepo(t);
+  write(dir, 'docs/tareas_v1.0.0.md', '- [x] **1.1 Tarea**\n');
+  write(
+    dir,
+    '.tbc-harness/config.json',
+    JSON.stringify({
+      commands: {
+        test: `"${process.execPath}" -e "console.error('boom'); process.exit(1)"`,
+      },
+    })
+  );
+  git('add', '.');
+  git('commit', '-qm', 'cierre');
+
+  const blocked = spawnSync(process.execPath, [CLI, 'release-check', '--target', dir], { encoding: 'utf8' });
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+  assert.match(blocked.stderr, /Falló uno o más comandos de verificación/);
+
+  write(
+    dir,
+    '.tbc-harness/config.json',
+    JSON.stringify({
+      commands: {
+        test: `"${process.execPath}" -e "console.log('# tests 3\\n# pass 3\\n# fail 0')"`,
+      },
+    })
+  );
+  git('add', '.');
+  git('commit', '-qm', 'fix test');
+
+  const passed = spawnSync(process.execPath, [CLI, 'release-check', '--target', dir], { encoding: 'utf8' });
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /\[test\] PASS/);
+  assert.match(passed.stdout, /PASS — v1\.0\.0 está listo/);
+});

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// CLI de tbc-harness: init | status | check
+// CLI de tbc-harness: init | status | check | run | verify | release-check
 // Cero dependencias externas. Node 18+.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync, execSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync, execSync, execFileSync } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(__dirname, '..');
@@ -39,13 +39,22 @@ Uso:
       Muestra el estado actual del proyecto (PRD, AGENTS, plan, tareas, rama)
       y qué skill corresponde ejecutar a continuación.
 
-  tbc-harness check [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--require-tasks]
+  tbc-harness check [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--require-tasks] [--strict]
       Ejecuta los gates deterministas (check-phase.mjs y, si hay PRD+plan,
-      controlar.mjs).
+      controlar.mjs). Con --strict, controlar.mjs falla ante candidatos [M-xx] no ignorados.
 
-  tbc-harness release-check [--target <dir>]
-      Semáforo pre-release antes de mergear a main: verifica working tree limpio,
-      push al día, 0 tareas pendientes en docs/tareas_v*.md y controlar.mjs.
+  tbc-harness run [--label <nombre>] [--max-lines <n>] [--target <dir>] -- <comando...>
+      Ejecuta un comando capturando la salida completa en .tbc-harness/logs/
+      y mostrando un resumen compacto apto para el contexto del agente.
+
+  tbc-harness verify [--fast|--full] [--staged] [--filter <expr>] [--strict] [--target <dir>]
+      Ejecuta check-phase.mjs y los comandos configurados en .tbc-harness/config.json
+      (fast: typecheck, lint, test/testFiltered; full: además build, smoke y controlar.mjs).
+
+  tbc-harness release-check [--strict] [--skip-verify] [--target <dir>]
+      Semáforo pre-release antes de mergear a main: verifica rama, working tree limpio,
+      push al día, check-phase.mjs, comandos de verify --full (si existen en config.json),
+      0 tareas pendientes en docs/tareas_v*.md y controlar.mjs.
 `);
 }
 
@@ -144,11 +153,13 @@ function cmdInit() {
   }
 
   // 3. Verificadores deterministas + CLI local (offline)
+  // No toca archivos propios del proyecto (.tbc-harness/config.json, rules.json, controlar-ignore.json).
   const checksDest = join(target, '.tbc-harness', 'checks');
   mkdirSync(checksDest, { recursive: true });
   copyFileSync(join(PKG_ROOT, 'bin', 'cli.mjs'), join(target, '.tbc-harness', 'cli.mjs'));
   copyFileSync(join(PKG_ROOT, 'checks', 'check-phase.mjs'), join(checksDest, 'check-phase.mjs'));
   copyFileSync(join(PKG_ROOT, 'checks', 'guard.mjs'), join(checksDest, 'guard.mjs'));
+  copyFileSync(join(PKG_ROOT, 'checks', 'run-compact.mjs'), join(checksDest, 'run-compact.mjs'));
   copyFileSync(
     join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs'),
     join(checksDest, 'controlar.mjs')
@@ -163,21 +174,37 @@ function cmdInit() {
     else installed.push(`guard  → ${res.path}${res.added ? '' : ' (ya estaba)'}`);
   }
 
-  // 5. Git hook pre-commit
-  const gitHooksDir = join(target, '.git', 'hooks');
-  if (existsSync(join(target, '.git'))) {
-    mkdirSync(gitHooksDir, { recursive: true });
-    const hookDest = join(gitHooksDir, 'pre-commit');
-    if (existsSync(hookDest) && !forceHook) {
-      console.log(`[tbc-harness] ⚠ Ya existe ${hookDest}. Usá --force-hook para sobrescribirlo.`);
+  // 5. Git hook pre-commit (compatible con repos normales y Git worktrees donde .git es archivo)
+  const gitEntry = join(target, '.git');
+  if (existsSync(gitEntry)) {
+    let gitHooksDir = null;
+    try {
+      const hooksRaw = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], {
+        cwd: target,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      if (hooksRaw) gitHooksDir = resolve(target, hooksRaw);
+    } catch {
+      if (statSync(gitEntry).isDirectory()) gitHooksDir = join(gitEntry, 'hooks');
+    }
+
+    if (!gitHooksDir) {
+      console.log('[tbc-harness] ⚠ No se pudo resolver la carpeta de hooks de git; se omitió pre-commit.');
     } else {
-      copyFileSync(join(PKG_ROOT, 'hooks', 'pre-commit'), hookDest);
-      try {
-        chmodSync(hookDest, 0o755);
-      } catch {
-        // En Windows chmod puede ser no-op
+      mkdirSync(gitHooksDir, { recursive: true });
+      const hookDest = join(gitHooksDir, 'pre-commit');
+      if (existsSync(hookDest) && !forceHook) {
+        console.log(`[tbc-harness] ⚠ Ya existe ${hookDest}. Usá --force-hook para sobrescribirlo.`);
+      } else {
+        copyFileSync(join(PKG_ROOT, 'hooks', 'pre-commit'), hookDest);
+        try {
+          chmodSync(hookDest, 0o755);
+        } catch {
+          // En Windows chmod puede ser no-op
+        }
+        installed.push(`hook   → ${hookDest}`);
       }
-      installed.push(`hook   → ${hookDest}`);
     }
   } else {
     console.log('[tbc-harness] ℹ No se encontró .git/ en el destino; se omitió el hook pre-commit.');
@@ -285,10 +312,35 @@ function cmdStatus() {
   console.log(`\nSiguiente paso recomendado:\n  → ${nextStep}\n`);
 }
 
+function resolveCheckScript(target, name, repoFallback) {
+  const candidates = [
+    join(target, '.tbc-harness', 'checks', name),
+    join(__dirname, 'checks', name),
+    repoFallback,
+  ];
+  return candidates.find((p) => existsSync(p)) ?? repoFallback;
+}
+
+async function loadRunCompact(target) {
+  const scriptPath = resolveCheckScript(target, 'run-compact.mjs', join(PKG_ROOT, 'checks', 'run-compact.mjs'));
+  const mod = await import(pathToFileURL(scriptPath).href);
+  return mod.runCompact;
+}
+
+function loadProjectConfig(target) {
+  const cfgPath = join(target, '.tbc-harness', 'config.json');
+  if (!existsSync(cfgPath)) return { path: cfgPath, exists: false, config: {} };
+  try {
+    return { path: cfgPath, exists: true, config: JSON.parse(readFileSync(cfgPath, 'utf8')) ?? {} };
+  } catch (err) {
+    return { path: cfgPath, exists: true, error: `No se pudo parsear ${cfgPath}: ${err.message}`, config: {} };
+  }
+}
+
 function cmdCheck() {
-  const passArgs = args.slice(1);
-  const localCheck = join(process.cwd(), '.tbc-harness', 'checks', 'check-phase.mjs');
-  const checkScript = existsSync(localCheck) ? localCheck : join(PKG_ROOT, 'checks', 'check-phase.mjs');
+  const strict = hasFlag('--strict');
+  const passArgs = args.slice(1).filter((a) => a !== '--strict');
+  const checkScript = resolveCheckScript(process.cwd(), 'check-phase.mjs', join(PKG_ROOT, 'checks', 'check-phase.mjs'));
 
   console.log('[tbc-harness] 1/2 — Gate de fase / git (check-phase.mjs)');
   const res1 = spawnSync(process.execPath, [checkScript, ...passArgs], { stdio: 'inherit' });
@@ -300,11 +352,13 @@ function cmdCheck() {
 
   if (hasPrd && hasPlan) {
     console.log('\n[tbc-harness] 2/2 — Control mecánico de documentos (controlar.mjs)');
-    const localControl = join(process.cwd(), '.tbc-harness', 'checks', 'controlar.mjs');
-    const controlScript = existsSync(localControl)
-      ? localControl
-      : join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs');
-    const res2 = spawnSync(process.execPath, [controlScript], { stdio: 'inherit' });
+    const controlScript = resolveCheckScript(
+      process.cwd(),
+      'controlar.mjs',
+      join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs')
+    );
+    const controlArgs = strict ? [controlScript, '--strict'] : [controlScript];
+    const res2 = spawnSync(process.execPath, controlArgs, { stdio: 'inherit' });
     if (res2.status !== 0) failed = true;
   } else {
     console.log('\n[tbc-harness] 2/2 — controlar.mjs omitido (no hay PRD + plan en docs/).');
@@ -313,8 +367,137 @@ function cmdCheck() {
   process.exit(failed ? 1 : 0);
 }
 
-function cmdReleaseCheck() {
+async function cmdRun() {
+  const rest = args.slice(1);
+  let label;
+  let maxLines = 60;
+  let target = process.cwd();
+  let cmdStart = -1;
+
+  for (let i = 0; i < rest.length; i++) {
+    const token = rest[i];
+    if (token === '--') {
+      cmdStart = i + 1;
+      break;
+    } else if (token === '--label' && rest[i + 1]) {
+      label = rest[++i];
+    } else if (token === '--max-lines' && rest[i + 1]) {
+      maxLines = Number(rest[++i]);
+    } else if (token === '--target' && rest[i + 1]) {
+      target = resolve(rest[++i]);
+    } else {
+      cmdStart = i;
+      break;
+    }
+  }
+
+  const cmdArgs = cmdStart >= 0 ? rest.slice(cmdStart) : [];
+  if (cmdArgs.length === 0) {
+    console.error('[tbc-harness] Uso: tbc-harness run [--label <nombre>] [--max-lines <n>] [--target <dir>] -- <comando...>');
+    process.exit(2);
+  }
+
+  const runCompact = await loadRunCompact(target);
+  const res = runCompact(cmdArgs, { cwd: target, label, maxLines });
+  process.exit(res.status);
+}
+
+async function runConfiguredCommands(target, commands, steps) {
+  const runCompact = await loadRunCompact(target);
+  let failed = false;
+  let executed = 0;
+  for (const { key, label, cmdOverride } of steps) {
+    const cmdStr = cmdOverride ?? commands?.[key];
+    if (!cmdStr || typeof cmdStr !== 'string' || !cmdStr.trim()) continue;
+    executed++;
+    const r = runCompact(cmdStr, { cwd: target, label });
+    if (r.status !== 0) failed = true;
+  }
+  return { executed, failed };
+}
+
+async function cmdVerify() {
   const target = resolve(getFlagValue('--target', process.cwd()));
+  const full = hasFlag('--full');
+  const staged = hasFlag('--staged');
+  const strict = hasFlag('--strict');
+  const filterExpr = getFlagValue('--filter', null);
+
+  console.log(`\n[tbc-harness] Verify (${full ? 'full' : 'fast'}) — ${target}`);
+
+  let failed = false;
+
+  // 1. Gate determinista check-phase.mjs
+  const checkScript = resolveCheckScript(target, 'check-phase.mjs', join(PKG_ROOT, 'checks', 'check-phase.mjs'));
+  const checkArgs = [checkScript, ...(staged ? ['--staged'] : [])];
+  const resCheck = spawnSync(process.execPath, checkArgs, { cwd: target, stdio: 'inherit' });
+  if (resCheck.status !== 0) failed = true;
+
+  // 2. Comandos del proyecto desde .tbc-harness/config.json
+  const loaded = loadProjectConfig(target);
+  if (loaded.error) {
+    console.error(`[tbc-harness] ✖ ${loaded.error}`);
+    process.exit(1);
+  }
+  const cmds = loaded.config.commands ?? {};
+
+  let testCmd = cmds.test;
+  let testLabel = 'test';
+  if (filterExpr) {
+    if (cmds.testFiltered) {
+      testCmd = cmds.testFiltered.includes('{filter}')
+        ? cmds.testFiltered.replaceAll('{filter}', filterExpr)
+        : `${cmds.testFiltered} ${filterExpr}`;
+      testLabel = 'test-filtered';
+    } else if (cmds.test) {
+      testCmd = `${cmds.test} ${filterExpr}`;
+      testLabel = 'test-filtered';
+    }
+  }
+
+  const steps = [
+    { key: 'typecheck', label: 'typecheck' },
+    { key: 'lint', label: 'lint' },
+    { key: 'test', label: testLabel, cmdOverride: testCmd },
+  ];
+  if (full) {
+    steps.push({ key: 'build', label: 'build' }, { key: 'smoke', label: 'smoke' });
+  }
+
+  const { executed, failed: cmdFailed } = await runConfiguredCommands(target, cmds, steps);
+  if (cmdFailed) failed = true;
+  if (executed === 0) {
+    console.log('  ℹ Sin comandos configurados en .tbc-harness/config.json (solo se corrió check-phase.mjs).');
+  }
+
+  // 3. En --full, correr controlar.mjs si hay PRD + plan
+  if (full) {
+    const docs = listDocs(target);
+    const hasPrd = docs.some((f) => /^PRD.*\.md$/i.test(f));
+    const hasPlan = docs.some((f) => /^plan_implementacion_v.*\.md$/i.test(f));
+    if (hasPrd && hasPlan) {
+      const controlScript = resolveCheckScript(
+        target,
+        'controlar.mjs',
+        join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs')
+      );
+      const controlArgs = strict ? [controlScript, '--strict'] : [controlScript];
+      const resCtrl = spawnSync(process.execPath, controlArgs, { cwd: target, stdio: 'inherit' });
+      if (resCtrl.status !== 0) failed = true;
+    }
+  }
+
+  if (failed) {
+    console.error('\n[tbc-harness] VERIFY FAIL\n');
+    process.exit(1);
+  }
+  console.log('\n[tbc-harness] VERIFY PASS\n');
+}
+
+async function cmdReleaseCheck() {
+  const target = resolve(getFlagValue('--target', process.cwd()));
+  const strict = hasFlag('--strict');
+  const skipVerify = hasFlag('--skip-verify');
   const errors = [];
   const warnings = [];
 
@@ -387,28 +570,72 @@ function cmdReleaseCheck() {
     }
   }
 
-  // 5. Control mecánico de documentos (controlar.mjs)
-  const hasPrd = docs.some((f) => /^PRD.*\.md$/i.test(f));
-  const hasPlan = docs.some((f) => /^plan_implementacion_v.*\.md$/i.test(f));
-  if (hasPrd && hasPlan) {
-    const localControl = join(target, '.tbc-harness', 'checks', 'controlar.mjs');
-    const controlScript = existsSync(localControl)
-      ? localControl
-      : join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs');
-    const res = spawnSync(process.execPath, [controlScript], { cwd: target, encoding: 'utf8' });
-    if (res.status !== 0) {
-      errors.push('controlar.mjs devolvió error (revisá coherencia PRD/plan/tareas).');
+  // 5. Gate determinista + verificación real del proyecto (verify --full)
+  const checkScript = resolveCheckScript(target, 'check-phase.mjs', join(PKG_ROOT, 'checks', 'check-phase.mjs'));
+  const resPhase = spawnSync(process.execPath, [checkScript, '--allow-main'], { cwd: target, encoding: 'utf8' });
+  if (resPhase.status !== 0) {
+    const detail = (resPhase.stderr ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('✖'))
+      .slice(0, 3)
+      .join(' | ');
+    errors.push(detail ? `check-phase.mjs falló: ${detail}` : 'check-phase.mjs devolvió error.');
+  } else {
+    console.log('  ✓ check-phase.mjs PASS');
+  }
+
+  if (skipVerify) {
+    warnings.push('--skip-verify activo: se omitió la ejecución de comandos de .tbc-harness/config.json.');
+  } else {
+    const loaded = loadProjectConfig(target);
+    if (loaded.error) {
+      errors.push(loaded.error);
     } else {
-      const mHits = (res.stdout.match(/\[M-\d+\]/g) ?? []).length;
-      if (mHits > 0) {
-        warnings.push(`controlar.mjs reportó ${mHits} candidato(s) [M-xx] — verificá que sean falsos positivos descartados.`);
-      } else {
-        console.log('  ✓ controlar.mjs: 0 candidatos');
+      const cmds = loaded.config.commands ?? {};
+      const { executed, failed: cmdFailed } = await runConfiguredCommands(target, cmds, [
+        { key: 'typecheck', label: 'typecheck' },
+        { key: 'lint', label: 'lint' },
+        { key: 'test', label: 'test' },
+        { key: 'build', label: 'build' },
+        { key: 'smoke', label: 'smoke' },
+      ]);
+      if (executed === 0) {
+        warnings.push('No hay comandos configurados en .tbc-harness/config.json (typecheck/lint/test/build/smoke); asegurate de haber corrido la suite real.');
+      } else if (cmdFailed) {
+        errors.push('Falló uno o más comandos de verificación configurados en .tbc-harness/config.json (ver logs en .tbc-harness/logs/).');
       }
     }
   }
 
-  // 6. Guía de despliegue (aviso)
+  // 6. Control mecánico de documentos (controlar.mjs)
+  const hasPrd = docs.some((f) => /^PRD.*\.md$/i.test(f));
+  const hasPlan = docs.some((f) => /^plan_implementacion_v.*\.md$/i.test(f));
+  if (hasPrd && hasPlan) {
+    const controlScript = resolveCheckScript(
+      target,
+      'controlar.mjs',
+      join(PKG_ROOT, 'skills', 'analyze-implementation', 'scripts', 'controlar.mjs')
+    );
+    const hasIgnoreFile = existsSync(join(target, '.tbc-harness', 'controlar-ignore.json'));
+    const useStrict = strict || hasIgnoreFile;
+    const controlArgs = useStrict ? [controlScript, '--strict'] : [controlScript];
+    const res = spawnSync(process.execPath, controlArgs, { cwd: target, encoding: 'utf8' });
+    const mHits = (res.stdout.match(/\[M-\d+\]/g) ?? []).length;
+    if (res.status !== 0) {
+      errors.push(
+        mHits > 0
+          ? `controlar.mjs (--strict) reportó ${mHits} candidato(s) [M-xx] sin resolver ni descartar en .tbc-harness/controlar-ignore.json.`
+          : 'controlar.mjs devolvió error (revisá coherencia PRD/plan/tareas).'
+      );
+    } else if (mHits > 0) {
+      warnings.push(`controlar.mjs reportó ${mHits} candidato(s) [M-xx] — verificá que sean falsos positivos descartados.`);
+    } else {
+      console.log('  ✓ controlar.mjs: 0 candidatos');
+    }
+  }
+
+  // 7. Guía de despliegue (aviso)
   const deploys = docs.filter((f) => /^guia-despliegue.*\.md$/i.test(f));
   if (!deploys.length) {
     warnings.push('No se encontró docs/guia-despliegue*.md (ejecutá `create-deployment-guide` si aplica deploy a servidor).');
@@ -440,8 +667,14 @@ switch (cmd) {
   case 'check':
     cmdCheck();
     break;
+  case 'run':
+    await cmdRun();
+    break;
+  case 'verify':
+    await cmdVerify();
+    break;
   case 'release-check':
-    cmdReleaseCheck();
+    await cmdReleaseCheck();
     break;
   case '-h':
   case '--help':

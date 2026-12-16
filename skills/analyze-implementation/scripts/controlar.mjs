@@ -1,10 +1,18 @@
 // Control mecánico de PRD, plan, DER y tareas. Solo lee y escribe en pantalla.
-// Uso: node controlar.mjs [--prd X] [--plan X] [--der X] [--tareas X]
+// Uso: node controlar.mjs [--prd X] [--plan X] [--der X] [--tareas X] [--ignore X] [--strict]
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const args = {};
-for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+let strict = false;
+for (let i = 2; i < process.argv.length; i++) {
+  const token = process.argv[i];
+  if (token === '--strict') {
+    strict = true;
+  } else if (token.startsWith('--') && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) {
+    args[token.slice(2)] = process.argv[++i];
+  }
+}
 
 const DOCS = 'docs';
 const normal = (ruta) => ruta.replaceAll('\\', '/');
@@ -218,6 +226,41 @@ for (const doc of [prd, plan, tareas]) doc?.lineas.forEach((l, i) => {
   if (m) avisar(doc, i + 1, `marca pendiente: ${m[0]}`);
 });
 
+// ---------- Allowlist de falsos positivos ----------
+function loadIgnoreRules(customPath) {
+  const path = customPath ?? '.tbc-harness/controlar-ignore.json';
+  if (!existsSync(path)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.ignore) ? raw.ignore : [];
+    return list
+      .map((entry) => {
+        if (typeof entry === 'string') return (line) => line.includes(entry);
+        if (entry && typeof entry === 'object') {
+          if (typeof entry.regex === 'string') {
+            const re = new RegExp(entry.regex);
+            return (line) => re.test(line);
+          }
+          const needle = entry.contains ?? entry.match;
+          if (typeof needle === 'string') return (line) => line.includes(needle);
+        }
+        return null;
+      })
+      .filter(Boolean);
+  } catch {
+    console.error(`Aviso: no se pudo parsear '${path}'; se ignora la allowlist.`);
+    return [];
+  }
+}
+
+const ignoreRules = loadIgnoreRules(args.ignore);
+const ignorados = [];
+const activos = [];
+for (const c of candidatos) {
+  if (ignoreRules.some((fn) => fn(c))) ignorados.push(c);
+  else activos.push(c);
+}
+
 // ---------- Salida ----------
 console.log(`PRD: ${prd.ruta}\nPlan: ${plan.ruta}\nDER: ${der?.ruta ?? '—'}\nTareas: ${tareas?.ruta ?? '—'}${resumenTareas ? ' · ' + resumenTareas : ''}\n`);
 for (const t of ['RF', 'RNF', 'AC']) {
@@ -227,5 +270,10 @@ for (const t of ['RF', 'RNF', 'AC']) {
 console.log(`Fases: ${fases.length} · Pasos: ${pasos.size} · Endpoints: ${rutas.size} · D-xx y P-xx: ${defs.size}`);
 const sinConfirmar = [...defs].filter(([, d]) => d.confirmar).sort(([, a], [, b]) => (antes(num(a.confirmar), num(b.confirmar)) ? -1 : 1));
 console.log(`\nSin confirmar (${sinConfirmar.length}): ${sinConfirmar.map(([k, d]) => `${k} antes de ${d.confirmar}`).join(' · ') || 'ninguno'}`);
-console.log(`\nCandidatos (${candidatos.length}):`);
-candidatos.forEach((c, i) => console.log(`[M-${String(i + 1).padStart(2, '0')}] ${c}`));
+if (ignorados.length > 0) console.log(`Ignorados por allowlist: ${ignorados.length}`);
+console.log(`\nCandidatos (${activos.length}):`);
+activos.forEach((c, i) => console.log(`[M-${String(i + 1).padStart(2, '0')}] ${c}`));
+
+if (strict && activos.length > 0) {
+  process.exit(1);
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Gate determinista de fase / pre-commit para tbc-harness.
 // Cero dependencias externas. Node 18+.
-// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--require-tasks]
+// Uso: node check-phase.mjs [--staged] [--allow-main] [--allow-test-edit] [--allow-deps] [--allow-suppress] [--require-tasks]
 
 import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -11,7 +11,19 @@ const onlyStaged = flags.has('--staged');
 const allowMain = flags.has('--allow-main');
 const allowTestEdit = flags.has('--allow-test-edit') || process.env.TBC_ALLOW_TEST_EDIT === '1';
 const allowDeps = flags.has('--allow-deps') || process.env.TBC_ALLOW_DEPS === '1';
+const allowSuppress = flags.has('--allow-suppress') || process.env.TBC_ALLOW_SUPPRESS === '1';
 const requireTasks = flags.has('--require-tasks');
+
+function loadConfig() {
+  const cfgPath = '.tbc-harness/config.json';
+  if (!existsSync(cfgPath)) return {};
+  try {
+    return JSON.parse(readFileSync(cfgPath, 'utf8')) ?? {};
+  } catch {
+    return {};
+  }
+}
+const projectConfig = loadConfig();
 
 // core.quotePath=false: sin esto git escapa los nombres con tildes o ñ y los diffs por ruta salen vacíos.
 function git(cmd) {
@@ -274,9 +286,14 @@ const isTestFile = (f) =>
 const cheatPatterns = [
   { name: 'Skip en xUnit/NUnit', re: /\bSkip\s*=/ },
   { name: '.skip() en JS/TS', re: /\b(it|test|describe)\.skip\s*\(/ },
-  { name: 'xit / xdescribe', re: /\b(xit|xdescribe|xtest)\s*\(/ },
+  { name: '.only() en JS/TS (saltea el resto de la suite)', re: /\b(it|test|describe)\.only\s*\(/ },
+  { name: 'xit / xdescribe / xtest', re: /\b(xit|xdescribe|xtest)\s*\(/ },
+  { name: 'fit / fdescribe / ftest (saltea el resto de la suite)', re: /\b(fit|fdescribe|ftest)\s*\(/ },
+  { name: 't.skip() en node:test', re: /\bt\.skip\s*\(/ },
+  { name: 't.Skip() en Go', re: /\bt\.Skip(?:f|Now)?\s*\(/ },
   { name: 'pytest skip / xfail', re: /pytest\.mark\.(skip|skipif|xfail)/ },
   { name: '@Disabled / @Ignore', re: /@(Disabled|Ignore)\b/ },
+  { name: '#[ignore] en Rust', re: /#\[ignore\b/ },
 ];
 
 const testFiles = files.filter(isTestFile);
@@ -284,8 +301,44 @@ for (const tf of testFiles) {
   for (const line of addedLines(tf)) {
     for (const pat of cheatPatterns) {
       if (pat.re.test(line)) {
-        errors.push(`Posible trampa en test (${pat.name}) en '${tf}': ${line.trim()}`);
+        errors.push(
+          `Posible trampa en test (${pat.name}) en '${tf}': ${line.trim()}. ` +
+            `Repará el código de producción en lugar de saltear o aislar tests.`
+        );
       }
+    }
+  }
+}
+
+// 5c. Bloquear supresiones nuevas de tipos/linter agregadas en el diff
+const isDocOrData = (f) => /\.(md|txt|json|ya?ml|toml|csv|svg|lock)$/i.test(f);
+const isHarnessInternal = (f) => /(^|\/)\.tbc-harness\/checks\//i.test(f.replaceAll('\\', '/'));
+const suppressPatterns = [
+  { name: '@ts-ignore / @ts-nocheck', re: /(?:^|[\s;])(?:\/\/|\/\*)\s*@ts-(?:ignore|nocheck)\b/ },
+  {
+    name: 'eslint-disable sin justificación',
+    // Permite eslint-disable-next-line <regla> -- <motivo>; bloquea bloque entero o sin motivo.
+    re: /(?:^|[\s;])(?:\/\/|\/\*)\s*eslint-disable\b/,
+    allowIf: /(?:^|[\s;])(?:\/\/|\/\*)\s*eslint-disable-(?:next-line|line)\s+\S+(?:\s*,\s*\S+)*\s+--\s+\S+/,
+  },
+  { name: '#pragma warning disable', re: /^\s*#pragma\s+warning\s+disable\b/i },
+  { name: '# type: ignore', re: /(?:^|[\s;])#\s*type:\s*ignore\b/ },
+  { name: '# noqa', re: /(?:^|[\s;])#\s*noqa\b/ },
+  { name: '//nolint', re: /(?:^|[\s;])\/\/\s*nolint\b/ },
+];
+
+for (const f of files) {
+  if (isDocOrData(f) || isHarnessInternal(f)) continue;
+  for (const line of addedLines(f)) {
+    for (const pat of suppressPatterns) {
+      if (!pat.re.test(line)) continue;
+      if (pat.allowIf && pat.allowIf.test(line)) continue;
+      const msg =
+        `Supresión de análisis estático (${pat.name}) en '${f}': ${line.trim()}. ` +
+        `Corregí el error de tipos/linter de raíz; si es inevitable y fue aprobado por el usuario, usá TBC_ALLOW_SUPPRESS=1.`;
+      if (allowSuppress) warnings.push(`TBC_ALLOW_SUPPRESS=1 activo: se permitió ${pat.name} en '${f}'.`);
+      else errors.push(msg);
+      break;
     }
   }
 }
@@ -349,6 +402,48 @@ if (hasTareasDoc && files.length > 0) {
     const msg = 'No se modificó ningún docs/tareas_v*.md en este cambio (recordá actualizar casillas y §1 al cerrar fase).';
     if (requireTasks) errors.push(msg);
     else warnings.push(msg);
+  }
+}
+
+// 7. Alerta de blast radius (configurable en .tbc-harness/config.json -> budgets)
+const isLockOrGenerated = (f) => {
+  const norm = f.replaceAll('\\', '/');
+  return (
+    /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|uv\.lock|go\.sum)$/i.test(norm) ||
+    /\.lock$/i.test(norm) ||
+    /(^|\/)graphify-out\//i.test(norm)
+  );
+};
+const budgets = projectConfig?.budgets ?? {};
+const maxFiles = Number.isFinite(budgets.maxFilesPerTask) ? budgets.maxFilesPerTask : 20;
+const maxDiffLines = Number.isFinite(budgets.maxDiffLines) ? budgets.maxDiffLines : 800;
+
+const countedFiles = files.filter((f) => !isLockOrGenerated(f));
+if (maxFiles > 0 && countedFiles.length > maxFiles) {
+  warnings.push(
+    `Blast radius alto: ${countedFiles.length} archivo(s) tocados (umbral: ${maxFiles}). ` +
+      `Revisá que no haya refactors fuera de alcance.`
+  );
+}
+if (maxDiffLines > 0 && countedFiles.length > 0) {
+  let totalChanged = 0;
+  for (const f of countedFiles) {
+    if (untracked.has(f)) {
+      totalChanged += addedLines(f).length;
+    } else {
+      const d = diffOf(f);
+      for (const l of d.split(/\r?\n/)) {
+        if ((l.startsWith('+') && !l.startsWith('+++')) || (l.startsWith('-') && !l.startsWith('---'))) {
+          totalChanged++;
+        }
+      }
+    }
+  }
+  if (totalChanged > maxDiffLines) {
+    warnings.push(
+      `Blast radius alto: ${totalChanged} línea(s) cambiadas en ${countedFiles.length} archivo(s) (umbral: ${maxDiffLines}). ` +
+        `Considerá dividir en tareas o commits más chicos.`
+    );
   }
 }
 

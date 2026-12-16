@@ -42,8 +42,11 @@ function checkCommand(raw) {
   if (/\bTBC_ALLOW_[A-Z_]+\s*=|env:TBC_ALLOW_/i.test(raw)) {
     deny('activar un escape TBC_ALLOW_* lo decide la persona, no el agente.');
   }
-  if (/--allow-(test-edit|deps|main)\b/.test(cmd)) {
+  if (/--allow-(test-edit|deps|main|suppress)\b/.test(cmd)) {
     deny('los flags --allow-* de check-phase son escapes y los usa solo la persona.');
+  }
+  if (/--skip-verify\b/.test(cmd)) {
+    deny('--skip-verify saltea la verificación real de release-check y lo decide solo la persona.');
   }
   if (/--no-verify\b/.test(cmd)) {
     deny('--no-verify saltea el hook pre-commit.');
@@ -57,6 +60,28 @@ function checkCommand(raw) {
   }
   if (/\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+[\w./-]+)/.test(cmd)) {
     deny('push forzado (reescribe historia publicada).');
+  }
+  // Comandos destructivos de git que descartan trabajo sin permiso
+  for (const seg of cmd.split(/;|&&|\|\||\||\n/)) {
+    if (/\bgit\b.*\breset\b.*(\s--hard\b|\s--merge\b)/.test(seg)) {
+      deny('git reset --hard/--merge descarta cambios locales sin permiso.');
+    }
+    if (/\bgit\b.*\bcheckout\b.*(\s--(\s|$)|\s\.(\s|$))/.test(seg)) {
+      deny('git checkout -- / git checkout . descarta cambios del working tree sin permiso.');
+    }
+    if (/\bgit\b.*\brestore\b/.test(seg)) {
+      // Permitir únicamente unstage (git restore --staged / -S) sin tocar working tree (-W / --worktree).
+      const stagedOnly = /(\s--staged\b|\s-S\b)/.test(seg) && !/(\s--worktree\b|\s-[a-zA-Z]*W[a-zA-Z]*(\s|$))/.test(seg);
+      if (!stagedOnly) {
+        deny('git restore sobre el working tree descarta cambios locales sin permiso (solo se permite --staged).');
+      }
+    }
+    if (/\bgit\b.*\bclean\b.*(\s--force\b|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$))/.test(seg)) {
+      deny('git clean -f borra archivos sin trackear de forma irreversible.');
+    }
+    if (/\bgit\b.*\bstash\s+(drop|clear)\b/.test(seg)) {
+      deny('git stash drop/clear elimina trabajo guardado sin permiso.');
+    }
   }
   // Las rutas se miran en el comando original: entre comillas también cuentan.
   if (/\.git[\\/]hooks/i.test(raw)) {
